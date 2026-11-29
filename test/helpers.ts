@@ -53,9 +53,9 @@ export class ScriptedAgentConn extends ScriptedConn {
   readonly newTabs: string[] = [];
   readonly closedTabs: string[] = [];
 
-  async newTab(url: string): Promise<{ targetId: string; wsUrl: string }> {
+  async newTab(url: string): Promise<{ targetId: string }> {
     this.newTabs.push(url);
-    return { targetId: "T1", wsUrl: "ws://127.0.0.1:9222/devtools/page/T1" };
+    return { targetId: "T1" };
   }
 
   async closeTab(targetId: string): Promise<void> {

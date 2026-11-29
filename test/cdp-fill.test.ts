@@ -69,6 +69,21 @@ test("focusAndType: post-insert value verification failure throws", async () => 
   assert.equal(conn.sendsOf("Input.insertText").length, 1);
 });
 
+test("focusAndType: trusted insert missed -> one execCommand fallback commits it", async () => {
+  const conn = new ScriptedConn({ script: [{ ok: true }, { focused: true }, { ok: false }, { ok: true }] });
+  await focusAndType(conn, EMAIL_FIELD_EXPR, "typed-text");
+  assert.equal(conn.sendsOf("Input.insertText").length, 1, "trusted insert stays first, exactly once");
+  const fallbacks = conn.evals.filter((e) => e.includes("execCommand"));
+  assert.equal(fallbacks.length, 1, "exactly one in-page fallback");
+  assert.ok(fallbacks[0]!.includes('"typed-text"'));
+});
+
+test("focusAndType: trusted insert landed -> no execCommand fallback", async () => {
+  const conn = new ScriptedConn({ script: [{ ok: true }, { focused: true }, { ok: true }] });
+  await focusAndType(conn, EMAIL_FIELD_EXPR, "typed-text");
+  assert.equal(conn.evals.filter((e) => e.includes("execCommand")).length, 0);
+});
+
 test("focusAndType: insertText transport failure propagates", async () => {
   const conn = new ScriptedConn({
     script: [{ ok: true }, { focused: true }],

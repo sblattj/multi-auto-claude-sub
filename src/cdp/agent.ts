@@ -28,7 +28,7 @@ export interface CallbackHandle {
 
 /** What runLoginAgent needs from a connection (CdpConnection or a test stub). */
 export interface AgentConn extends CdpSender {
-  newTab(url: string): Promise<{ targetId: string; wsUrl: string }>;
+  newTab(url: string): Promise<{ targetId: string }>;
   closeTab(targetId: string): Promise<void>;
   close(): void;
 }

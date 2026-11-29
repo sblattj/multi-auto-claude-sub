@@ -120,10 +120,16 @@ Attach-only (never launches Chrome). Base URL: `$CDP_BASE` if set, else probe
    NOT `platform.claude.com/oauth/authorize`: that is the Console (API billing)
    login. The listener has no timeout of its own; the agent owns the deadline so
    its "last page state" detail is what gets reported.
-2. Open OWN tab: `GET <base>/json/new?url=<authorize-url>` — never drive a tab we
-   didn't create; close it via `/json/close/<targetId>` in a `finally`.
-3. One WebSocket to the target's `webSocketDebuggerUrl`. Command protocol: JSON
-   `{id, method, params}` over WS, resolve by id. Needed methods:
+2. Open OWN background tab: on the browser WebSocket, `Target.setDiscoverTargets`,
+   then `Target.createTarget {url:<authorize-url>, background:true}` — never drive a
+   tab we didn't create. Wait for that target's first `Target.targetInfoChanged`
+   (listener registered before the create; capped at 2s) BEFORE attaching: Vivaldi
+   wedges a tab attached in its first milliseconds (it never answers a page command
+   again). Close it via `Target.closeTarget` (fallback `/json/close/<targetId>`) in a
+   `finally`.
+3. `Target.attachToTarget {targetId, flatten:true}` and send page commands on the
+   browser WebSocket with that `sessionId`. Command protocol: JSON
+   `{id, method, params, sessionId?}` over WS, resolve by id. Needed methods:
    `Emulation.setFocusEmulationEnabled`, `Runtime.evaluate`
    (`returnByValue:true`), `Input.insertText`, `Input.dispatchMouseEvent`.
 4. `Emulation.setFocusEmulationEnabled {enabled:true}` immediately — Anthropic's

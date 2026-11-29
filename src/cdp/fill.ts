@@ -3,7 +3,9 @@
  * recipes from sblattj/cdp-toolkit): Input.insertText delivers to WHATEVER is
  * focused, so focus must be proven landed (document.activeElement === el) before
  * inserting — the two-gate rule — and the field value verified after, with an
- * input+change event dispatched for React controlled inputs.
+ * input+change event dispatched for React controlled inputs. When the trusted
+ * insert did not land (Vivaldi before any trusted click), an in-page
+ * execCommand('insertText') commits it instead.
  */
 import { evalInPage, type CdpSender } from "./connection.js";
 
@@ -49,11 +51,24 @@ export async function focusAndType(conn: CdpSender, selectorExpr: string, text: 
 
   await conn.send("Input.insertText", { text });
 
+  const events = `el.dispatchEvent(new Event("input", { bubbles: true })); el.dispatchEvent(new Event("change", { bubbles: true }));`;
+  const has = `String(el.value ?? "").includes(${JSON.stringify(text)})`;
   const after = await evalInPage(
     conn,
-    `(() => { const el = ${selectorExpr}; if (!el) return { ok: false }; const ok = String(el.value ?? "").includes(${JSON.stringify(text)}); el.dispatchEvent(new Event("input", { bubbles: true })); el.dispatchEvent(new Event("change", { bubbles: true })); return { ok }; })()`,
+    `(() => { const el = ${selectorExpr}; if (!el) return { ok: false }; const ok = ${has}; if (ok) { ${events} } return { ok }; })()`,
   );
-  if (!isObj(after) || after.ok !== true) {
+  if (isObj(after) && after.ok === true) return;
+
+  // Vivaldi drops Input.insertText on a tab that never had a trusted click (measured:
+  // per-tab socket and flat session alike; cdp-toolkit's driver.ts records the same).
+  // The trusted insert did not land, so commit in-page via execCommand('insertText'),
+  // re-selecting first so it still replaces any prefill. Runs only on a miss: never
+  // a double insert.
+  const fallback = await evalInPage(
+    conn,
+    `(() => { const el = ${selectorExpr}; if (!el) return { ok: false }; el.focus(); if (typeof el.select === "function") el.select(); document.execCommand("insertText", false, ${JSON.stringify(text)}); const ok = ${has}; ${events} return { ok }; })()`,
+  );
+  if (!isObj(fallback) || fallback.ok !== true) {
     throw new FillError("focusAndType: field value did not contain the inserted text", "verify-value");
   }
 }

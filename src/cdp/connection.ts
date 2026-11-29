@@ -2,9 +2,11 @@
  * Minimal zero-dependency CDP client for the macsub login agent (SPEC §6).
  * Adapted from sblattj/cdp-toolkit (src/client.ts + src/tools/focus-emulation.ts):
  * id-correlated JSON commands over Node's global WebSocket (Node ≥22) with
- * per-command timeouts so a wedged renderer can never hang the agent. Differences
- * from the reference: no lease machinery and no event fan-out (macsub only drives
- * a tab it created, using Runtime/Input/Emulation), plus multi-port discovery.
+ * per-command timeouts so a wedged renderer can never hang the agent. Tabs are
+ * opened with Target.createTarget and driven over a flat attach session on the
+ * browser socket. Differences from the reference: no lease machinery and a
+ * minimal event hook (macsub only drives a tab it created, using
+ * Runtime/Input/Emulation), plus multi-port discovery.
  * Reference implementation: https://github.com/sblattj/cdp-toolkit
  */
 
@@ -62,18 +64,26 @@ interface Pending {
   timer: ReturnType<typeof setTimeout>;
 }
 
+/** Upper bound on waiting for a new tab to settle before attaching (see newTab). */
+export const NEW_TARGET_SETTLE_MS = 2000;
+
+type EventHandler = (params: Record<string, unknown>, sessionId?: string) => void;
+
 /**
- * One connection to a Chrome debug endpoint: a browser-level WebSocket plus one
- * WebSocket per tab it opened. `send` routes to the active tab socket (set by
- * newTab) so Runtime/Input/Emulation commands land in OUR tab, never a
- * pre-existing one.
+ * One connection to a Chrome debug endpoint: a single browser-level WebSocket.
+ * Tabs we open are reached through a flat `Target.attachToTarget` session on
+ * that socket (every message carries its sessionId). `send` routes page
+ * commands (Runtime/Input/Emulation/Page) to the active session set by newTab,
+ * so they land in OUR tab, never a pre-existing one; `Target.*` commands always
+ * go to the browser itself.
  */
 export class CdpConnection implements CdpSender {
   private browserWs?: WebSocket;
-  private readonly tabSockets = new Map<string, WebSocket>();
-  private activeTargetId: string | null = null;
+  private readonly sessions = new Map<string, string>(); // targetId -> sessionId
+  private activeSessionId: string | null = null;
   private nextId = 0;
   private readonly pending = new Map<number, Pending>();
+  private readonly listeners = new Map<string, Set<EventHandler>>();
   private closed = false;
   private readonly timeoutMs: number;
 
@@ -116,13 +126,16 @@ export class CdpConnection implements CdpSender {
   }
 
   private onMessage(raw: string): void {
-    let msg: { id?: number } & CdpResponse;
+    let msg: { id?: number; method?: string; params?: Record<string, unknown>; sessionId?: string } & CdpResponse;
     try {
-      msg = JSON.parse(raw) as { id?: number } & CdpResponse;
+      msg = JSON.parse(raw) as typeof msg;
     } catch {
       return;
     }
-    if (typeof msg.id !== "number") return; // events are ignored — no subscribers here
+    if (typeof msg.id !== "number") {
+      if (msg.method) for (const h of this.listeners.get(msg.method) ?? []) h(msg.params ?? {}, msg.sessionId);
+      return;
+    }
     const p = this.pending.get(msg.id);
     if (!p) return;
     clearTimeout(p.timer);
@@ -142,15 +155,23 @@ export class CdpConnection implements CdpSender {
     this.pending.clear();
   }
 
-  private route(): WebSocket | undefined {
-    const tab = this.activeTargetId ? this.tabSockets.get(this.activeTargetId) : undefined;
-    return tab ?? this.browserWs;
+  /** Subscribe to a CDP event; returns the unsubscribe function. */
+  on(method: string, handler: EventHandler): () => void {
+    let set = this.listeners.get(method);
+    if (!set) this.listeners.set(method, (set = new Set()));
+    set.add(handler);
+    return () => void set.delete(handler);
   }
 
   /** Send a CDP command and await its result. Rejects on CDP error or timeout. */
   send<T = Record<string, unknown>>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+    const sessionId = method.startsWith("Target.") ? undefined : (this.activeSessionId ?? undefined);
+    return this.sendOn<T>(method, params, sessionId);
+  }
+
+  private sendOn<T>(method: string, params: Record<string, unknown>, sessionId: string | undefined): Promise<T> {
     if (this.closed) return Promise.reject(new CdpError("connection not open"));
-    const ws = this.route();
+    const ws = this.browserWs;
     if (!ws) return Promise.reject(new CdpError("connection not open"));
     const id = ++this.nextId;
     return new Promise<T>((resolve, reject) => {
@@ -167,7 +188,7 @@ export class CdpConnection implements CdpSender {
         timer,
       });
       try {
-        ws.send(JSON.stringify({ id, method, params }));
+        ws.send(JSON.stringify(sessionId ? { id, method, params, sessionId } : { id, method, params }));
       } catch (err) {
         clearTimeout(timer);
         this.pending.delete(id);
@@ -177,57 +198,101 @@ export class CdpConnection implements CdpSender {
   }
 
   /**
-   * Open our OWN tab via HTTP /json/new (Chrome ≥111 requires PUT; older builds
-   * answer GET — 405 triggers the fallback), connect its WebSocket, and make it
-   * the active route for send(). Never touches pre-existing tabs.
+   * Open our OWN background tab at `url` and make it the active route for send().
+   * Never touches pre-existing tabs.
+   *
+   * Vivaldi wedges a tab that anything attaches to in the first milliseconds
+   * after it is created: its renderer never answers again, so the login agent's
+   * first command (Emulation.setFocusEmulationEnabled) timed out. That hit the
+   * old /json/new + immediate per-tab WebSocket path every time, and a
+   * Target.createTarget + immediate attach wedges the same way; attaching after
+   * the tab's first Target.targetInfoChanged works. So, following
+   * cdp-toolkit's createSettledTarget (src/cdp/driver.ts, sblattj/cdp-toolkit
+   * 16bfd59): listen for targetInfoChanged BEFORE creating (the event can beat
+   * the command's response), Target.createTarget {background:true}, wait for
+   * that event capped at NEW_TARGET_SETTLE_MS, then Target.attachToTarget
+   * {flatten:true}.
    */
-  async newTab(url: string): Promise<{ targetId: string; wsUrl: string }> {
-    // The whole query string IS the URL (`/json/new?<url>`); a `url=` param makes
-    // Chrome open about:blank and the agent stalls there until timeout.
-    const targetUrl = `${this.base}/json/new?${encodeURIComponent(url)}`;
-    let res = await fetch(targetUrl, { method: "PUT", signal: AbortSignal.timeout(this.timeoutMs) });
-    if (res.status === 405) {
-      res = await fetch(targetUrl, { signal: AbortSignal.timeout(this.timeoutMs) });
+  async newTab(url: string, settleMs = NEW_TARGET_SETTLE_MS): Promise<{ targetId: string; sessionId: string }> {
+    const changed = new Set<string>();
+    let id = "";
+    let wake: (() => void) | undefined;
+    const off = this.on("Target.targetInfoChanged", (params) => {
+      const t = (params as { targetInfo?: { targetId?: string } }).targetInfo?.targetId;
+      if (!t) return;
+      changed.add(t);
+      if (t === id) wake?.();
+    });
+    try {
+      await this.sendOn("Target.setDiscoverTargets", { discover: true }, undefined).catch(() => undefined);
+      const { targetId } = await this.sendOn<{ targetId?: string }>(
+        "Target.createTarget",
+        { url, background: true },
+        undefined,
+      );
+      if (!targetId) throw new CdpError("Target.createTarget returned no targetId");
+      id = targetId;
+      if (!changed.has(targetId)) {
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, settleMs);
+          wake = () => {
+            clearTimeout(timer);
+            resolve();
+          };
+        });
+      }
+      let sessionId: string | undefined;
+      try {
+        ({ sessionId } = await this.sendOn<{ sessionId?: string }>(
+          "Target.attachToTarget",
+          { targetId, flatten: true },
+          undefined,
+        ));
+        if (!sessionId) throw new CdpError("Target.attachToTarget returned no sessionId");
+      } catch (e) {
+        await this.closeTarget(targetId).catch(() => {});
+        throw e;
+      }
+      this.sessions.set(targetId, sessionId);
+      this.activeSessionId = sessionId;
+      return { targetId, sessionId };
+    } finally {
+      off();
     }
-    if (!res.ok) throw new CdpError(`/json/new -> HTTP ${res.status}`);
-    const target = (await res.json()) as { id?: string; webSocketDebuggerUrl?: string };
-    if (!target.id || !target.webSocketDebuggerUrl) {
-      throw new CdpError("/json/new returned no target id / webSocketDebuggerUrl");
-    }
-    this.tabSockets.set(target.id, await this.connectSocket(target.webSocketDebuggerUrl, `tab ${target.id}`));
-    this.activeTargetId = target.id;
-    return { targetId: target.id, wsUrl: target.webSocketDebuggerUrl };
   }
 
-  /** Close the tab's WebSocket then the tab itself via HTTP /json/close. */
-  async closeTab(targetId: string): Promise<void> {
-    const ws = this.tabSockets.get(targetId);
-    if (ws) {
-      try {
-        ws.close();
-      } catch {
-        /* best effort */
-      }
-      this.tabSockets.delete(targetId);
+  /** Target.closeTarget, falling back to HTTP /json/close when the command fails. */
+  private async closeTarget(targetId: string): Promise<void> {
+    try {
+      const r = await this.sendOn<{ success?: boolean }>("Target.closeTarget", { targetId }, undefined);
+      if (r.success !== false) return;
+    } catch {
+      /* fall through to the HTTP endpoint */
     }
-    if (this.activeTargetId === targetId) this.activeTargetId = null;
     const res = await fetch(`${this.base}/json/close/${encodeURIComponent(targetId)}`, {
       signal: AbortSignal.timeout(this.timeoutMs),
     });
     if (!res.ok) throw new CdpError(`/json/close/${targetId} -> HTTP ${res.status}`);
   }
 
+  /** Drop the tab's session, then close the tab itself. */
+  async closeTab(targetId: string): Promise<void> {
+    const sessionId = this.sessions.get(targetId);
+    this.sessions.delete(targetId);
+    if (sessionId && this.activeSessionId === sessionId) this.activeSessionId = null;
+    await this.closeTarget(targetId);
+  }
+
   close(): void {
     this.closed = true;
     this.failAll(new CdpError("closed by caller"));
-    for (const ws of [this.browserWs, ...this.tabSockets.values()]) {
-      try {
-        ws?.close();
-      } catch {
-        /* best effort */
-      }
+    try {
+      this.browserWs?.close();
+    } catch {
+      /* best effort */
     }
-    this.tabSockets.clear();
+    this.sessions.clear();
+    this.listeners.clear();
   }
 }
 

@@ -28,6 +28,7 @@ import { explainPick, fmtAge, fmtDetails, fmtReset, fmtWindow } from "./usage/fo
 import { autoBest, DEFAULT_AUTO_TIMEOUT_MS, type AutoResult } from "./auto.js";
 import { needsRefresh, renderStatusline, spawnBackgroundRefresh } from "./usage/statusline.js";
 import { parseDuration, resolveLoginTimeoutMs } from "./util/duration.js";
+import { packageVersion } from "./version.js";
 
 const execFileP = promisify(execFile);
 
@@ -58,6 +59,7 @@ Usage:
                                                  force re-login: saved web session, then browser agent
                                                  (browser wait: --timeout, else $MACSUB_LOGIN_TIMEOUT,
                                                  else 3m; at least 10m once an email code is asked for)
+  macsub --version                               print the installed macsub version
   macsub doctor                                  check config paths, keychain, locks, Chrome debug port,
                                                   env overrides
 
@@ -299,6 +301,10 @@ async function main(): Promise<number> {
   const [cmd, ...rest] = argv;
   if (!cmd || cmd === "-h" || cmd === "--help") {
     console.log(HELP);
+    return 0;
+  }
+  if (cmd === "--version" || cmd === "-v" || cmd === "version") {
+    console.log(packageVersion());
     return 0;
   }
 
