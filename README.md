@@ -104,6 +104,24 @@ macsub login work --timeout 10m        # one run
 export MACSUB_LOGIN_TIMEOUT=10m        # every browser login, including swaps
 ```
 
+## Emailed sign-in links
+
+claude.ai often answers the email step with a sign-in link by mail instead of a
+password page. macsub can finish that by itself: it reads your Gmail (read-only),
+opens the newest claude.ai link for that account in a background tab, and types
+the code that page shows into the login tab (or presses "Continue as" when the
+page offers it). It finds Google OAuth token files (the "authorized user" JSON
+that google_workspace_mcp writes) here, first match wins:
+
+```sh
+export MACSUB_GMAIL_TOKEN_FILE=/path/one.json:/path/two.json   # one file per inbox
+# else $APINJ_GMAIL_TOKEN_FILE, else ~/.google_workspace_mcp/credentials/<address>.json
+```
+
+If no sign-in mail arrives within 2 minutes the login stops with stage
+`needs-manual` and says so. Without token files, macsub waits for you to enter
+the code in the browser window.
+
 ## Environment overrides
 
 Claude Code authenticates with environment variables before it ever reads the

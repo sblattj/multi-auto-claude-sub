@@ -52,14 +52,48 @@ export class ScriptedConn implements CdpSender {
 export class ScriptedAgentConn extends ScriptedConn {
   readonly newTabs: string[] = [];
   readonly closedTabs: string[] = [];
+  /** every useTab call, in order */
+  readonly usedTabs: string[] = [];
+  /** the tab page commands currently go to (newTab switches, like CdpConnection) */
+  active: string | null = null;
+  /** which tab each Runtime.evaluate went to */
+  readonly evalTabs: string[] = [];
+  private readonly side: unknown[];
+  private sideLast: unknown;
+
+  /** `side`: Runtime.evaluate values for any tab after the first (the magic-link tab); repeats its last value */
+  constructor(opts: ScriptedOpts & { side?: unknown[] } = {}) {
+    super(opts);
+    this.side = [...(opts.side ?? [])];
+  }
+
+  override send<T = Record<string, unknown>>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+    if (method === "Runtime.evaluate") this.evalTabs.push(this.active ?? "");
+    if (method === "Runtime.evaluate" && this.active !== null && this.active !== "T1") {
+      this.calls.push({ method, params });
+      this.evals.push(String(params.expression));
+      const next = this.side.length > 0 ? this.side.shift() : this.sideLast;
+      this.sideLast = next;
+      return Promise.resolve({ result: { value: next } } as T);
+    }
+    return super.send<T>(method, params);
+  }
 
   async newTab(url: string): Promise<{ targetId: string }> {
     this.newTabs.push(url);
-    return { targetId: "T1" };
+    const targetId = `T${this.newTabs.length}`;
+    this.active = targetId;
+    return { targetId };
   }
 
   async closeTab(targetId: string): Promise<void> {
     this.closedTabs.push(targetId);
+    if (this.active === targetId) this.active = null;
+  }
+
+  useTab(targetId: string): void {
+    this.usedTabs.push(targetId);
+    this.active = targetId;
   }
 
   close(): void {

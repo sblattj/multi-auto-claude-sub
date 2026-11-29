@@ -9,12 +9,14 @@ import http from "node:http";
 import type { LoginAgentOptions, LoginAgentResult } from "../types.js";
 import { CdpConnection, discoverBase, evalInPage, type CdpSender } from "./connection.js";
 import {
+  CODE_FIELD_EXPR,
   CONTINUE_BUTTON_EXPR,
   EMAIL_FIELD_EXPR,
   PAGE_CLASSIFIER_EXPR,
   PASSWORD_FIELD_EXPR,
   parseClassification,
 } from "./classify.js";
+import { LINK_PAGE_EXPR, parseLinkPage } from "./magiclink.js";
 import { trustedClick, withFocusEmulation } from "./focus.js";
 import { focusAndType } from "./fill.js";
 import { redact } from "../util/log.js";
@@ -30,6 +32,8 @@ export interface CallbackHandle {
 export interface AgentConn extends CdpSender {
   newTab(url: string): Promise<{ targetId: string }>;
   closeTab(targetId: string): Promise<void>;
+  /** route page commands to one of our tabs again (after a side tab) */
+  useTab(targetId: string): void;
   close(): void;
 }
 
@@ -51,6 +55,16 @@ const ACTION_COOLDOWN_MS = 3_000;
  * the whole login timeout (12 min in one real run) only hides that.
  */
 export const DEFAULT_STALL_MS = 60_000;
+/** With a mail reader: give up when no sign-in mail arrived this long after the page asked for it. */
+export const DEFAULT_MAIL_WAIT_MS = 120_000;
+/** Gap between inbox reads while waiting for the sign-in mail. */
+export const MAIL_POLL_MS = 4_000;
+/** How long the magic-link tab may take to show a code or sign in. */
+export const LINK_PAGE_WAIT_MS = 45_000;
+/** The link page's server-rendered default is its error view; trust "invalid" only after this. */
+const LINK_INVALID_GRACE_MS = 10_000;
+/** Mail clocks and ours differ a little: accept a mail this much older than the email submit. */
+const MAIL_CLOCK_SKEW_MS = 15_000;
 
 /**
  * Default localhost callback listener: binds 127.0.0.1 on the port named in the
@@ -140,8 +154,67 @@ async function clickContinue(conn: CdpSender): Promise<string | null> {
   return null;
 }
 
+type LinkOutcome = { kind: "code"; code: string } | { kind: "signed-in" } | { kind: "manual"; reason: string };
+
+/**
+ * Open the emailed magic link in our own background tab, read what it shows,
+ * and close it again. The code (or a sign-in done in that tab) is the outcome;
+ * the link and the code are never logged or put in a reason. Page commands are
+ * routed back to the login tab before returning, on every path.
+ */
+async function followMagicLink(
+  conn: AgentConn,
+  url: string,
+  loginTab: string,
+  pollMs: number,
+  waitMs: number,
+): Promise<LinkOutcome> {
+  let side: { targetId: string } | null = null;
+  try {
+    side = await conn.newTab(url);
+    const opened = Date.now();
+    let lastClick = 0;
+    let last = "waiting";
+    return await withFocusEmulation(conn, async (): Promise<LinkOutcome> => {
+      while (Date.now() - opened < waitMs) {
+        const st = parseLinkPage(await evalInPage(conn, LINK_PAGE_EXPR));
+        last = st.state === "invalid" ? `invalid (${st.picture})` : st.state;
+        switch (st.state) {
+          case "code":
+            return { kind: "code", code: st.code };
+          case "left":
+            return { kind: "signed-in" };
+          case "second-factor":
+            return { kind: "manual", reason: "the sign-in link page asks for a second factor" };
+          case "invalid":
+            if (Date.now() - opened >= Math.min(LINK_INVALID_GRACE_MS, waitMs / 2)) {
+              return { kind: "manual", reason: `the sign-in link page could not use the link (${st.picture || "error view"})` };
+            }
+            break;
+          case "confirm":
+            if (!st.disabled && st.x !== undefined && st.y !== undefined && Date.now() - lastClick >= ACTION_COOLDOWN_MS) {
+              lastClick = Date.now();
+              await trustedClick(conn, { x: st.x, y: st.y });
+            }
+            break;
+          default:
+            break;
+        }
+        await new Promise((r) => setTimeout(r, Math.max(pollMs, Math.min(250, waitMs / 20))));
+      }
+      return {
+        kind: "manual",
+        reason: `the sign-in link page showed no code and did not sign in within ${Math.round(waitMs / 1000)}s (last: ${last})`,
+      };
+    });
+  } finally {
+    if (side) await conn.closeTab(side.targetId).catch(() => {});
+    conn.useTab(loginTab);
+  }
+}
+
 async function driveLoop(
-  conn: CdpSender,
+  conn: AgentConn,
   listener: CallbackHandle,
   opts: LoginAgentOptions,
   cfg: {
@@ -149,7 +222,12 @@ async function driveLoop(
     otpTimeoutMs: number;
     pollMs: number;
     stallMs: number;
+    mailWaitMs: number;
+    mailPollMs: number;
+    linkPageWaitMs: number;
     expectedState: string | null;
+    authorizeUrl: string;
+    loginTab: string;
     notify: (m: string) => void;
   },
 ): Promise<LoginAgentResult> {
@@ -164,11 +242,20 @@ async function driveLoop(
   let otpNotified = false;
   let pwNotified = false;
   /** the field we last filled, when we first filled it, and why its submit missed */
-  let filled: { kind: "email-field" | "password-field"; at: number; submit: string | null } | null = null;
-  const firstFilledAt = (kind: "email-field" | "password-field"): number => {
+  type FilledKind = "email-field" | "password-field" | "otp-wait";
+  let filled: { kind: FilledKind; at: number; submit: string | null } | null = null;
+  const firstFilledAt = (kind: FilledKind): number => {
     const f = filled as { kind: string; at: number } | null;
     return f !== null && f.kind === kind ? f.at : Date.now();
   };
+  /** when we submitted the email: the sign-in mail must be newer than this */
+  let emailSubmittedAt: number | null = null;
+  const mail = opts.magicLink ?? null;
+  let otpSeenAt: number | null = null;
+  let lastMailRead = 0;
+  let mailError: string | null = null;
+  const usedLinks = new Set<string>();
+  let codeEntered = false;
 
   for (;;) {
     const remaining = deadline - Date.now();
@@ -193,7 +280,7 @@ async function driveLoop(
     lastState = cls.where ? `${cls.kind} at ${cls.where}` : cls.kind;
     if (filled && cls.kind !== filled.kind) filled = null; // the page moved on
     if (filled && Date.now() - filled.at >= cfg.stallMs) {
-      const field = filled.kind === "email-field" ? "email" : "password";
+      const field = filled.kind === "email-field" ? "email" : filled.kind === "password-field" ? "password" : "verification code";
       return {
         success: false,
         stage: "stuck",
@@ -217,6 +304,7 @@ async function driveLoop(
           await focusAndType(conn, EMAIL_FIELD_EXPR, opts.email);
           const missed = await clickContinue(conn);
           filled = { kind: "email-field", at: firstFilledAt("email-field"), submit: missed };
+          emailSubmittedAt ??= Date.now();
         }
         break;
       }
@@ -235,15 +323,69 @@ async function driveLoop(
         break;
       }
       case "otp-wait": {
+        otpSeenAt ??= Date.now();
+        if (mail === null || cls.codeField !== true) {
+          if (!otpNotified) {
+            otpNotified = true;
+            // a human now has to fetch the code from their inbox: give them room
+            deadline = Math.max(deadline, Date.now() + cfg.otpTimeoutMs);
+            const mins = Math.round((deadline - Date.now()) / 60_000);
+            cfg.notify(
+              `macsub: one-time code required — check your email and enter it in the browser window` +
+                (mins >= 1 ? ` (waiting up to ${mins} min)` : "") +
+                (mail === null
+                  ? "; set MACSUB_GMAIL_TOKEN_FILE to let macsub read the sign-in email itself"
+                  : ""),
+            );
+          }
+          break;
+        }
+        if (codeEntered) break; // the stall check above reports a code that did not take
         if (!otpNotified) {
           otpNotified = true;
-          // a human now has to fetch the code from their inbox: give them room
-          deadline = Math.max(deadline, Date.now() + cfg.otpTimeoutMs);
-          const mins = Math.round((deadline - Date.now()) / 60_000);
-          cfg.notify(
-            `macsub: one-time code required — check your email and enter it in the browser window` +
-              (mins >= 1 ? ` (waiting up to ${mins} min)` : ""),
-          );
+          deadline = Math.max(deadline, Date.now() + cfg.mailWaitMs + cfg.linkPageWaitMs + cfg.stallMs);
+          cfg.notify(`macsub: claude.ai emailed a sign-in link — reading it from ${mail.describe}`);
+        }
+        if (Date.now() - otpSeenAt >= cfg.mailWaitMs) {
+          return {
+            success: false,
+            stage: "needs-manual",
+            detail:
+              `no claude.ai sign-in email for this account arrived within ${Math.round(cfg.mailWaitMs / 1000)}s` +
+              ` (read ${mail.describe}${mailError ? `; last error: ${mailError}` : ""}); enter the code by hand or run the login again`,
+          };
+        }
+        if (Date.now() - lastMailRead < cfg.mailPollMs) break;
+        lastMailRead = Date.now();
+        let link: string | null = null;
+        try {
+          link = await mail.find(opts.email, (emailSubmittedAt ?? otpSeenAt) - MAIL_CLOCK_SKEW_MS);
+          mailError = null;
+        } catch (e) {
+          mailError = safeDetail(e);
+        }
+        if (link !== null && !usedLinks.has(link)) {
+          usedLinks.add(link);
+          const out = await followMagicLink(conn, link, cfg.loginTab, cfg.pollMs, cfg.linkPageWaitMs);
+          link = null;
+          if (out.kind === "manual") {
+            return { success: false, stage: "needs-manual", detail: `${out.reason} (last page state: ${lastState})` };
+          }
+          if (out.kind === "signed-in") {
+            // the link signed this browser in; start the authorize page over, now logged in
+            await conn.send("Page.navigate", { url: cfg.authorizeUrl });
+            break;
+          }
+          let code = out.code;
+          try {
+            await focusAndType(conn, CODE_FIELD_EXPR, code);
+          } finally {
+            code = "";
+          }
+          const missed = await clickContinue(conn);
+          filled = { kind: "otp-wait", at: Date.now(), submit: missed };
+          codeEntered = true;
+          break;
         }
         break;
       }
@@ -303,6 +445,7 @@ export async function runLoginAgent(
     let tab: { targetId: string } | null = null;
     try {
       tab = await conn.newTab(authorizeUrl);
+      const loginTab = tab.targetId;
       let expectedState: string | null = null;
       try {
         expectedState = new URL(authorizeUrl).searchParams.get("state");
@@ -315,7 +458,12 @@ export async function runLoginAgent(
           otpTimeoutMs: opts.otpTimeoutMs ?? 0,
           pollMs: opts.pollMs ?? DEFAULT_POLL_MS,
           stallMs: opts.stallMs ?? DEFAULT_STALL_MS,
+          mailWaitMs: opts.mailWaitMs ?? DEFAULT_MAIL_WAIT_MS,
+          mailPollMs: opts.mailPollMs ?? MAIL_POLL_MS,
+          linkPageWaitMs: opts.linkPageWaitMs ?? LINK_PAGE_WAIT_MS,
           expectedState,
+          authorizeUrl,
+          loginTab,
           notify,
         }),
       );

@@ -17,6 +17,8 @@ export interface PageClass {
   disabled?: boolean;
   /** host + path of the page (never the query, which can carry codes/state) */
   where?: string;
+  /** otp-wait only: a visible box for the emailed verification code is on the page */
+  codeField?: boolean;
 }
 
 export type PageKind = PageClass["kind"];
@@ -41,8 +43,16 @@ export const EMAIL_FIELD_EXPR = visibleField("email");
 export const PASSWORD_FIELD_EXPR = visibleField("password");
 
 /**
- * Center + disabled state of the button that submits the visible email/password
- * field (null if none). Prefers the submit button of that field's own form; the
+ * Locate the visible verification-code box (null if none). claude.ai's
+ * (2026-11-28): `<input id="code" autocomplete="one-time-code">` in the
+ * `data-form="code"` step shown after the email submit
+ * (test/fixtures/claude-login-code-form.html).
+ */
+export const CODE_FIELD_EXPR = `(Array.from(document.querySelectorAll("input[autocomplete='one-time-code'],input#code")).find(el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; }) || null)`;
+
+/**
+ * Center + disabled state of the button that submits the visible email, password
+ * or verification-code field (null if none). Prefers the submit button of that field's own form; the
  * text fallback skips third-party sign-in buttons. Login pages list "Continue with
  * Google" before "Continue with email", so a first-match /continue/ clicks Google.
  *
@@ -63,11 +73,11 @@ export const CONTINUE_BUTTON_EXPR = `(() => {
   };
   const label = (b) => (b.childNodes ? shown(b) : (b.textContent || "")).trim() || String(b.value || "").trim();
   const thirdParty = /google|apple|sso|microsoft|github|passkey/i;
-  const field = Array.from(document.querySelectorAll("input[type='email'],input[type='password']")).find(visible);
+  const field = Array.from(document.querySelectorAll("input[type='email'],input[type='password'],input[autocomplete='one-time-code'],input#code")).find(visible);
   const inForm = field && field.form
     ? Array.from(field.form.querySelectorAll("button,input[type=submit]")).find(b => b.type === "submit" && visible(b) && !thirdParty.test(label(b)))
     : null;
-  const rx = /continue|next|log ?in|sign ?in/i;
+  const rx = /continue|next|log ?in|sign ?in|verify/i;
   const btn = inForm || Array.from(document.querySelectorAll("button,[role=button],input[type=submit]"))
     .find(b => visible(b) && rx.test(label(b)) && !thirdParty.test(label(b)));
   if (!btn) return null;
@@ -77,7 +87,8 @@ export const CONTINUE_BUTTON_EXPR = `(() => {
 
 /**
  * Classify the login page. Precedence: localhost callback > enabled-or-disabled
- * Authorize button > email field > password field > OTP text > unknown.
+ * Authorize button > email field > password field > code box (otp-wait with
+ * codeField) > OTP text > unknown.
  */
 export const PAGE_CLASSIFIER_EXPR = `(() => {
   const where = (location.host + location.pathname).slice(0, 120);
@@ -91,7 +102,9 @@ export const PAGE_CLASSIFIER_EXPR = `(() => {
     if (email) return { kind: "email-field", x: center(email).x, y: center(email).y };
     const password = ${PASSWORD_FIELD_EXPR};
     if (password) return { kind: "password-field", x: center(password).x, y: center(password).y };
-    if (/check your email|verification code|one-time/i.test(document.body ? document.body.innerText : "")) return { kind: "otp-wait" };
+    const code = ${CODE_FIELD_EXPR};
+    if (code) return { kind: "otp-wait", codeField: true, x: center(code).x, y: center(code).y };
+    if (/check your email|verification code|one-time|click the link/i.test(document.body ? document.body.innerText : "")) return { kind: "otp-wait" };
     return { kind: "unknown" };
   };
   return Object.assign(classify(), { where });
@@ -106,5 +119,6 @@ export function parseClassification(raw: unknown): PageClass {
   if (typeof r.y === "number" && Number.isFinite(r.y)) out.y = r.y;
   if (typeof r.disabled === "boolean") out.disabled = r.disabled;
   if (typeof r.where === "string" && r.where.length > 0) out.where = r.where.slice(0, 120);
+  if (out.kind === "otp-wait" && r.codeField === true) out.codeField = true;
   return out;
 }

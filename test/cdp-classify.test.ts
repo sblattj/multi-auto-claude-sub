@@ -93,6 +93,8 @@ interface FakeEl {
   visible?: boolean;
   y: number;
   readonly type: string;
+  id?: string;
+  autocomplete?: string;
   getBoundingClientRect(): { left: number; top: number; width: number; height: number };
   getAttribute(name: string): string | null;
   textContent: string;
@@ -105,12 +107,14 @@ interface FakeForm {
 
 function matches(el: FakeEl, selector: string): boolean {
   return selector.split(",").some((one) => {
-    const m = /^([a-z]*)(?:\[([a-z]+)(?:=['"]?([a-z]+)['"]?)?\])?$/.exec(one.trim());
+    const m = /^([a-z]*)(?:#([a-z-]+))?(?:\[([a-z]+)(?:=['"]?([a-z-]+)['"]?)?\])?$/.exec(one.trim());
     if (!m) throw new Error(`fake DOM cannot parse selector ${one}`);
-    const [, tag, attr, val] = m;
+    const [, tag, id, attr, val] = m;
     if (tag && el.tag !== tag) return false;
+    if (id !== undefined && el.id !== id) return false;
     if (attr) {
-      const v = attr === "type" ? el.typeAttr : attr === "role" ? el.role : undefined;
+      const v =
+        attr === "type" ? el.typeAttr : attr === "role" ? el.role : attr === "autocomplete" ? el.autocomplete : undefined;
       if (val !== undefined ? v !== val : v === undefined) return false;
     }
     return true;

@@ -97,6 +97,7 @@ export type LoginAgentStage =
   | "password-required"
   | "timeout"
   | "stuck" // we filled a field and submitted, but the page never moved on
+  | "needs-manual" // the emailed sign-in step could not be finished unattended (detail says why)
   | "no-chrome"
   | "callback-captured"
   | "error";
@@ -123,4 +124,20 @@ export interface LoginAgentOptions {
   /** ONLY set when the user opted into storing it (OS keychain); never persist in vault files */
   password?: string;
   onNotify?: (msg: string) => void;
+  /** reads claude.ai's sign-in email; null/absent = a human finishes the email step */
+  magicLink?: MagicLinkSource | null;
+  /** with a magicLink source: give up (stage "needs-manual") when no sign-in mail arrived this long after the page asked */
+  mailWaitMs?: number;
+  /** gap between inbox reads (default 4s) */
+  mailPollMs?: number;
+  /** how long the magic-link tab may take to show a code or sign in (default 45s) */
+  linkPageWaitMs?: number;
+}
+
+/** Finds claude.ai's emailed sign-in link (src/mail/gmail.ts). Never logs the link. */
+export interface MagicLinkSource {
+  /** PII-free label for messages, e.g. "2 Gmail inboxes" */
+  readonly describe: string;
+  /** newest magic link for `email` in a mail that arrived at or after sinceMs; null when none yet. Throws fixed-text errors. */
+  find(email: string, sinceMs: number): Promise<string | null>;
 }

@@ -2,7 +2,7 @@
  * Health ladder orchestration (SPEC §5): L0 fresh → L1 refresh → L2 web-session
  * → L3 browser agent → L4 manual. Composes the vault/swap, oauth and cdp modules.
  */
-import type { AccountRecord, ActiveState, HealthResult, Vault, WebSession } from "./types.js";
+import type { AccountRecord, ActiveState, HealthResult, MagicLinkSource, Vault, WebSession } from "./types.js";
 import { refreshWithCas, type TokenRefresher } from "./oauth/health.js";
 import { AUTHORIZE_URL, CLIENT_ID, LOGIN_SCOPES, OAuthClient } from "./oauth/client.js";
 import type { FetchImpl } from "./oauth/client.js";
@@ -10,6 +10,7 @@ import { StaleSessionError, sessionKeyEmail, websessionLogin } from "./oauth/web
 import { startCallbackListener } from "./oauth/callback.js";
 import { challenge, generateVerifier, randomState } from "./oauth/pkce.js";
 import { runLoginAgent } from "./cdp/agent.js";
+import { gmailMagicLinkSource } from "./mail/gmail.js";
 import { installFreshCredential } from "./swap/swap.js";
 import { withClaudeLocks } from "./swap/locks.js";
 import { log } from "./util/log.js";
@@ -34,6 +35,8 @@ export interface EnsureOptions {
   env?: NodeJS.ProcessEnv;
   /** L3 agent override (tests) */
   loginAgent?: typeof runLoginAgent;
+  /** the sign-in mail reader; default: Gmail via MACSUB_GMAIL_TOKEN_FILE / APINJ_GMAIL_TOKEN_FILE / ~/.google_workspace_mcp/credentials (null = none) */
+  magicLink?: MagicLinkSource | null;
 }
 
 export interface AuthorizeUrlArgs {
@@ -224,6 +227,7 @@ async function browserLogin(
         ...(opts.password !== undefined ? { password: opts.password } : {}),
         timeoutMs,
         otpTimeoutMs: DEFAULT_OTP_TIMEOUT_MS,
+        magicLink: opts.magicLink !== undefined ? opts.magicLink : gmailMagicLinkSource({ env: opts.env ?? process.env }),
         onNotify: notify,
       },
       {

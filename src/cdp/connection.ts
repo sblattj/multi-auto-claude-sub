@@ -261,6 +261,16 @@ export class CdpConnection implements CdpSender {
     }
   }
 
+  /**
+   * Route page commands to a tab this connection opened (newTab makes the newest
+   * tab active; the login agent switches back after a side tab). Unknown ids throw.
+   */
+  useTab(targetId: string): void {
+    const sessionId = this.sessions.get(targetId);
+    if (!sessionId) throw new CdpError(`no session for tab ${targetId}`);
+    this.activeSessionId = sessionId;
+  }
+
   /** Target.closeTarget, falling back to HTTP /json/close when the command fails. */
   private async closeTarget(targetId: string): Promise<void> {
     try {

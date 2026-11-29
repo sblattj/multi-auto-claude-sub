@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.1.15 — 2026-11-28
+
+- `macsub login` finishes claude.ai's emailed sign-in step unattended. After
+  the email submit claude.ai mails a sign-in link (no code) and shows "To
+  continue, click the link sent to…" with a verification-code box; v0.1.14
+  classified that as `otp-wait` and waited for a human. The agent now reads
+  the newest matching claude.ai mail from your Gmail (read-only; token files
+  from `MACSUB_GMAIL_TOKEN_FILE`, `APINJ_GMAIL_TOKEN_FILE`, or
+  `~/.google_workspace_mcp/credentials`), opens its link in a background tab,
+  and types the code that page shows into the login tab, then clicks "Verify
+  email address". When the link page offers "Continue as" instead, it presses
+  that and restarts the authorize page, now signed in.
+- New stage `needs-manual`: no sign-in mail within 2 minutes, a link page that
+  asks for a second factor or rejects the link, or one that shows nothing
+  usable within 45s. The detail says which. Codes, links and mail bodies are
+  never printed.
+- Fixtures of today's code form and magic-link page guard the selectors.
+
 ## 0.1.14 — 2026-11-28
 
 - Fix `macsub login` sitting on claude.ai's email step until it timed out. The

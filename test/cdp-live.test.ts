@@ -150,3 +150,41 @@ test(
     }
   },
 );
+
+test(
+  "live: a side tab and back — useTab routes page commands to the first tab after the second closes",
+  { skip: LIVE ? false : "set MACSUB_CDP_LIVE=1 to run" },
+  async () => {
+    const base = await discoverBase();
+    assert.ok(base, "no Chrome DevTools endpoint discovered");
+    const conn = await CdpConnection.open(base);
+    const opened: string[] = [];
+    try {
+      const a = await conn.newTab("about:blank");
+      opened.push(a.targetId);
+      await conn.send("Page.navigate", { url: "data:text/html,<title>macsub-A</title>" });
+      const b = await conn.newTab("about:blank");
+      opened.push(b.targetId);
+      await conn.send("Page.navigate", { url: "data:text/html,<title>macsub-B</title>" });
+      const title = async () => {
+        const deadline = Date.now() + 5000;
+        let t: unknown = "";
+        while (Date.now() < deadline && !/macsub-/.test(String(t))) {
+          t = await evalInPage(conn, "document.title");
+          await new Promise((r) => setTimeout(r, 50));
+        }
+        return t;
+      };
+      assert.equal(await title(), "macsub-B", "newTab made the side tab active");
+      await conn.closeTab(b.targetId);
+      opened.pop();
+      await assert.rejects(evalInPage(conn, "1"), "no active tab after closing it");
+      conn.useTab(a.targetId);
+      assert.equal(await title(), "macsub-A", "useTab routed back to the login tab");
+      assert.throws(() => conn.useTab(b.targetId), /no session/);
+    } finally {
+      for (const id of opened) await conn.closeTab(id).catch(() => {});
+      conn.close();
+    }
+  },
+);

@@ -156,7 +156,39 @@ Attach-only (never launches Chrome). Base URL: `$CDP_BASE` if set, else probe
      timeout names the page the agent stalled on.
    - password field → fill ONLY if `options.password` provided; otherwise notify
      user + keep polling (they may type it themselves).
-   - "check your email" / OTP state → notify, poll until timeout.
+   - "check your email" / OTP state → notify, poll until timeout. When the
+     page shows claude.ai's verification-code box (`input[autocomplete=one-time-code]`,
+     after "To continue, click the link sent to…") AND a mail reader is
+     configured, finish it unattended:
+     - Read the user's Gmail (read-only REST, Google "authorized user" token
+       files: `$MACSUB_GMAIL_TOKEN_FILE`, else `$APINJ_GMAIL_TOKEN_FILE`, both
+       ":"-joined; else every `<address>.json` in
+       `~/.google_workspace_mcp/credentials`). Every inbox is read; the files
+       are never written.
+     - Take only the newest `from:mail.anthropic.com` mail that arrived after
+       the email submit (15s clock skew allowed) and holds a
+       `https://claude.ai/magic-link#<nonce>:<base64url email>` link whose
+       address is this account's. The mail carries no code, and the tracking
+       link is never followed.
+     - Open the link in a second background tab of our own and read it
+       (`[data-link-view]`, `[data-link-picture][data-picture]`,
+       `[data-link-code]`). The code view (picture `enterCode`) → type the code
+       into the login tab's box, click "Verify email address". The "Continue
+       as <email>" view (`confirmSignIn`, shown when the browser holds a
+       pending-login cookie) → trusted click once it arms; that signs this
+       browser in, so reload the authorize URL in the login tab. Second
+       factor, an error picture after a 10s grace period (the server default
+       is the error view), or nothing within 45s → stage `needs-manual`.
+     - The side tab is always closed and page commands routed back to the
+       login tab (`CdpConnection.useTab`).
+     - No matching mail within 120s (`mailWaitMs`) → stage `needs-manual`
+       with "no claude.ai sign-in email for this account arrived within Ns
+       (read N Gmail inboxes[; last error: …])".
+     - A code that does not take → the 60s `stuck` rule above.
+     - Never print or log a code, link, mail body or address; reader errors
+       are fixed text.
+     Without a reader the agent waits for a human as before and says how to
+     enable one.
 6. Callback handler: on `GET /callback?code=&state=` verify `state`, respond 200
    with a tiny "macsub: login captured — you can close this tab" page, close tab,
    disable emulation. Exchange code (§5 L1 endpoint,
