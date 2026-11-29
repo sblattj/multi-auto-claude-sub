@@ -135,7 +135,8 @@ test("swap: re-vaults the LIVE outgoing credential over the stale vault copy", a
   vault.active = "old";
   const active = new FakeActive();
   const rotated = blob("rotated-live");
-  const liveAcc = acc("old-rotated@example.com");
+  // same account, refreshed identity fields (a login made outside macsub is covered below)
+  const liveAcc = { ...acc("old@example.com"), organizationName: "Renamed Org" };
   active.readCred = rotated;
   active.readAcc = liveAcc;
   const res = await swap(vault, active, "work", { env, detectSessions: noSessions });
@@ -274,4 +275,115 @@ test("installFreshCredential: locks + write + merge, in that order, no vault cha
   assert.deepEqual(active.merges, [r.oauthAccount]);
   assert.ok(!existsSync(join(home, "cc", ".oauth_refresh.lock")), "locks released");
   assert.ok(!existsSync(join(home, ".claude.lock")), "locks released");
+});
+
+// ---- #9: the live login is not the active record's account ----
+
+test("swap #9: live login of an unvaulted account -> failed-live-account-mismatch, nothing written", async (t) => {
+  const { env, home } = await tmpEnv();
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const vault = new FakeVault();
+  vault.records.set("a", rec("a"));
+  vault.records.set("b", rec("b"));
+  vault.active = "a";
+  const before = structuredClone([...vault.records.entries()]);
+  const active = new FakeActive();
+  active.readCred = blob("c-live");
+  active.readAcc = acc("c@example.com");
+  const res = await swap(vault, active, "b", { env, detectSessions: noSessions });
+  assert.equal(res.outcome, "failed-live-account-mismatch");
+  assert.match(res.detail ?? "", /c@example\.com/);
+  assert.match(res.detail ?? "", /macsub add/);
+  assert.deepEqual([...vault.records.entries()], before, "no record changed");
+  assert.deepEqual(active.writes, [], "live credential untouched");
+  assert.deepEqual(active.merges, []);
+  assert.equal(vault.active, "a");
+  assert.ok(!existsSync(join(home, ".claude.lock")), "locks released");
+});
+
+test("swap #9: same email, other organization -> mismatch, not re-vaulted", async (t) => {
+  const { env, home } = await tmpEnv();
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const vault = new FakeVault();
+  vault.records.set("a", rec("a"));
+  vault.records.set("b", rec("b"));
+  vault.active = "a";
+  const active = new FakeActive();
+  active.readCred = blob("a-team-live");
+  active.readAcc = { ...acc("A@example.com"), organizationUuid: "org-team" };
+  const res = await swap(vault, active, "b", { env, detectSessions: noSessions });
+  assert.equal(res.outcome, "failed-live-account-mismatch");
+  assert.deepEqual(vault.records.get("a"), rec("a"));
+});
+
+test("swap #9: live login matches another vaulted record -> re-vaulted under THAT name, active slot untouched", async (t) => {
+  const { env, home } = await tmpEnv();
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const vault = new FakeVault();
+  vault.records.set("a", rec("a"));
+  vault.records.set("b", rec("b"));
+  vault.records.set("c", rec("c", "c-stale"));
+  vault.active = "a";
+  const active = new FakeActive();
+  const live = blob("c-live");
+  active.readCred = live;
+  active.readAcc = { ...acc("c@example.com"), emailAddress: "C@Example.com" };
+  const res = await swap(vault, active, "b", { env, detectSessions: noSessions });
+  assert.equal(res.outcome, "swapped-with-warnings");
+  assert.ok(res.warnings.some((w) => /vaulted as "c"/.test(w)));
+  assert.deepEqual(vault.records.get("a"), rec("a"), "the old active slot keeps its own tokens");
+  assert.deepEqual(vault.records.get("c")!.credential, live);
+  assert.deepEqual(active.writes, [rec("b").credential]);
+  assert.equal(vault.active, "b");
+});
+
+test("swap #9: live login IS the target -> vaulted under the target and that fresh copy installed", async (t) => {
+  const { env, home } = await tmpEnv();
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const vault = new FakeVault();
+  vault.records.set("a", rec("a"));
+  vault.records.set("b", rec("b", "b-stale"));
+  vault.active = "a";
+  const active = new FakeActive();
+  const live = blob("b-live");
+  active.readCred = live;
+  active.readAcc = acc("b@example.com");
+  const res = await swap(vault, active, "b", { env, detectSessions: noSessions });
+  assert.equal(res.outcome, "swapped-with-warnings");
+  assert.deepEqual(vault.records.get("a"), rec("a"));
+  assert.deepEqual(vault.records.get("b")!.credential, live);
+  assert.deepEqual(active.writes, [live], "installs the live tokens, not the stale pre-read copy");
+  assert.equal(vault.active, "b");
+});
+
+test("swap #9: live identity unknown (no oauthAccount) -> old behavior, re-vaulted under the active name", async (t) => {
+  const { env, home } = await tmpEnv();
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const vault = new FakeVault();
+  vault.records.set("a", rec("a", "a-stale"));
+  vault.records.set("b", rec("b"));
+  vault.active = "a";
+  const active = new FakeActive();
+  active.readCred = blob("a-live");
+  active.readAcc = null;
+  const res = await swap(vault, active, "b", { env, detectSessions: noSessions });
+  assert.equal(res.outcome, "swapped");
+  assert.deepEqual(vault.records.get("a")!.credential, blob("a-live"));
+});
+
+test("swap: a vault copy refreshed without install (newer, other tokens) is not overwritten by older live tokens", async (t) => {
+  const { env, home } = await tmpEnv();
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const vault = new FakeVault();
+  const fresh = blob("a-fresh");
+  fresh.claudeAiOauth.expiresAt += 3_600_000;
+  vault.records.set("a", { ...rec("a"), credential: fresh });
+  vault.records.set("b", rec("b"));
+  vault.active = "a";
+  const active = new FakeActive();
+  active.readCred = blob("a-old-live");
+  active.readAcc = acc("a@example.com");
+  const res = await swap(vault, active, "b", { env, detectSessions: noSessions });
+  assert.equal(res.outcome, "swapped");
+  assert.deepEqual(vault.records.get("a")!.credential, fresh);
 });

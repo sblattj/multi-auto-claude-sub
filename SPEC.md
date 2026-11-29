@@ -58,6 +58,13 @@ stale window.
    save into the outgoing account's record — CC rotates BOTH tokens in place, so
    the vault copy is stale the moment CC refreshed; the live copy is the truth.
    (If active account is null — e.g. first use — skip.)
+   First check the live `oauthAccount` belongs to the active record (same email,
+   case-insensitive, and same organization uuid when both have one). A login made
+   outside macsub may not: then save it under the one vaulted record it matches
+   (warning), or, when it matches none or several, FAIL
+   (`failed-live-account-mismatch`) before any write. It is never saved under the
+   wrong name. A vault copy with other tokens that expire later than the live
+   ones (`login --no-install`) is kept instead of the live credential.
 4. Install target credential:
    - macOS: **delete-all-then-add** keychain item `Claude Code-credentials`
      (`claude auth logout` leaves duplicate items; a plain update can leave
@@ -201,7 +208,7 @@ after; React inputs may need a `change` event dispatched via evaluate.
 ## 7. CLI surface
 
 ```
-macsub add <name> [--capture-web]   # vault current login (re-vault if name exists); --capture-web pulls claude.ai sessionKey via CDP if a debug port is live
+macsub add <name> [--capture-web]   # vault current login (re-vault if name exists: merged, the saved web session and other fields kept unless the name held another account); --capture-web pulls claude.ai sessionKey via CDP if a debug port is live
 macsub ls                           # table: name, email, access-exp, refresh-exp, web-session, 5h %, weekly % (live if the access token is valid, else cached; never refreshes)
 macsub usage [--json]               # §11: live usage per account (refreshes expired tokens, L1 only) + best pick
 macsub current                      # active account + live oauthAccount email
@@ -213,7 +220,7 @@ macsub statusline                   # §12: cache-only segment; spawns a throttl
 macsub usage --refresh-cache        # §12: silent cache refresh (no token refreshes); the status line's refresher
 macsub rm <name>
 macsub refresh [name]               # L1 only
-macsub login <name> [--store-password] [--force-browser]  # force L2/L3; --store-password saves keychain password for future auto-fills (prompt, never echo); --force-browser skips L2 (not marked stale) and runs L3 in an isolated, cookie-less browser context
+macsub login <name> [--store-password] [--force-browser]  # force L2/L3; --store-password saves keychain password for future auto-fills (prompt, never echo); --force-browser skips L2 (not marked stale) and runs L3 in an isolated, cookie-less browser context; --no-install saves the result in the vault only (live credential, oauthAccount and active account unchanged)
 macsub doctor                       # config paths, keychain access, locks present, TLS trust + endpoint reachability, Chrome debug port, per-account token expiries
 ```
 

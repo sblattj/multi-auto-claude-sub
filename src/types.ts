@@ -46,7 +46,8 @@ export type SwapOutcome =
   | "swapped-with-warnings"
   | "failed-keychain-push"
   | "failed-unknown-account"
-  | "failed-active-state-unreadable";
+  | "failed-active-state-unreadable"
+  | "failed-live-account-mismatch"; // live login is not the active record's account and not uniquely vaulted
 
 export interface SwapResult {
   outcome: SwapOutcome;

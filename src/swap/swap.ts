@@ -12,6 +12,7 @@ import type {
 } from "../types.js";
 import { withClaudeLocks } from "./locks.js";
 import { detectLiveSessions } from "./sessions.js";
+import { isPlaceholder, sameIdentity } from "../vault/identity.js";
 
 export interface SwapOptions {
   env?: NodeJS.ProcessEnv;
@@ -28,8 +29,8 @@ export async function swap(
   const env = opts.env ?? process.env;
   const detect = opts.detectSessions ?? (() => detectLiveSessions({ env }));
   const from = await vault.activeAccount();
-  const target = await vault.get(toName);
-  if (!target) {
+  const found = await vault.get(toName);
+  if (!found) {
     return {
       outcome: "failed-unknown-account",
       from,
@@ -38,6 +39,8 @@ export async function swap(
       detail: `no vaulted account named "${toName}"`,
     };
   }
+
+  let target: AccountRecord = found;
 
   // step 1: warn on live sessions (never kill)
   const warnings: string[] = [];
@@ -68,12 +71,42 @@ export async function swap(
         if (outgoingLive === null) {
           warnings.push(`no live credential for outgoing account "${from}" — vault copy left unchanged`);
         }
-        const outgoingRec = await vault.get(from);
+        // The live login may not be the active record's account (a login made
+        // outside macsub). Re-vault it only under the record it belongs to.
+        let outgoingRec = await vault.get(from);
+        let revaultName = from;
+        if (outgoingRec && outgoingAcc && !isPlaceholder(outgoingRec.oauthAccount) &&
+            !sameIdentity(outgoingAcc, outgoingRec.oauthAccount)) {
+          const matches = (await vault.list()).filter((r) => sameIdentity(outgoingAcc, r.oauthAccount));
+          if (matches.length !== 1) {
+            const why = matches.length === 0
+              ? "it is not in the vault"
+              : `it matches ${matches.length} vaulted records (${matches.map((r) => r.name).join(", ")})`;
+            return {
+              outcome: "failed-live-account-mismatch",
+              from,
+              to: toName,
+              warnings,
+              detail:
+                `the live Claude Code login is ${outgoingAcc.emailAddress}, not the active account "${from}" ` +
+                `(${outgoingRec.oauthAccount.emailAddress}), and ${why}. Nothing was changed. ` +
+                `Vault it first with \`macsub add <name>\`, or log Claude Code back in as ${outgoingRec.oauthAccount.emailAddress}.`,
+            };
+          }
+          outgoingRec = matches[0]!;
+          revaultName = outgoingRec.name;
+          warnings.push(
+            `the live login ${outgoingAcc.emailAddress} is vaulted as "${revaultName}", not the active "${from}"; ` +
+            `re-vaulted it under "${revaultName}"`,
+          );
+        }
         if (outgoingRec) {
           const updated: AccountRecord = { ...outgoingRec, savedAt: Date.now() };
-          if (outgoingLive) updated.credential = outgoingLive;
+          if (outgoingLive && !vaultCopyIsNewer(outgoingRec.credential, outgoingLive)) updated.credential = outgoingLive;
           if (outgoingAcc) updated.oauthAccount = outgoingAcc;
           await vault.save(updated);
+          // the live login may be the target itself: install what was just vaulted
+          if (revaultName === toName) target = updated;
         } else {
           warnings.push(`active account "${from}" has no vault record — skipped re-vault`);
         }
@@ -156,6 +189,16 @@ export async function installFreshCredential(
 
 function unreadable(from: string | null, to: string, warnings: string[], detail: string): SwapResult {
   return { outcome: "failed-active-state-unreadable", from, to, warnings, detail };
+}
+
+/** The vault copy has different tokens that expire later than the live ones:
+ *  it was refreshed without installing (macsub login --no-install), keep it. */
+function vaultCopyIsNewer(vaulted: CredentialBlob, live: CredentialBlob): boolean {
+  const v = vaulted.claudeAiOauth;
+  const l = live.claudeAiOauth;
+  if (!v || !l) return false;
+  if (v.refreshToken === l.refreshToken && v.accessToken === l.accessToken) return false;
+  return v.expiresAt > l.expiresAt;
 }
 
 function errMsg(e: unknown): string {

@@ -43,7 +43,10 @@ swap + automatic re-login when tokens die.
   (`oauthAccount` in `~/.claude.json`).
 - **Swap**: takes Claude Code's own file locks, re-vaults the outgoing account
   (Claude Code rotates tokens in place — the live copy is the truth), installs the
-  target's credentials + identity, never touches your other settings.
+  target's credentials + identity, never touches your other settings. If you
+  logged Claude Code in to another account outside macsub, the swap saves that
+  login under the vaulted account it belongs to, or stops and asks you to
+  `macsub add` it; it never files it under the wrong name.
 - **Auto-login ladder**, run on every swap:
   1. valid access token → done
   2. refresh token alive → refresh (CAS re-vault; refresh tokens are one-time-use).
@@ -78,7 +81,7 @@ switching.)
 ## Commands
 
 ```
-macsub add <name> [--session-key <sk-ant-…>]   vault the current login
+macsub add <name> [--session-key <sk-ant-…>]   vault the current login (an existing record keeps its web session)
 macsub ls | rm <name> | rename <old> <new>
 macsub current                                  active account + live login email
                                                 (warns when env vars override auth)
@@ -89,7 +92,7 @@ macsub best --auto [--max-age 5m] [--timeout 4s]  unattended best swap (for a `c
 macsub on-limit                                Claude Code StopFailure hook: swap to the best account, notify
 macsub statusline                              status-line segment: every account's 5h/7d from the cache
 macsub refresh [name]
-macsub login <name> [--store-password] [--timeout 10m] [--force-browser]  force the re-login ladder
+macsub login <name> [--store-password] [--timeout 10m] [--force-browser] [--no-install]  force the re-login ladder
 macsub doctor                                  paths, keychain, locks, Chrome port, env overrides
 ```
 
@@ -127,6 +130,14 @@ cookie-less browser context for this one run:
 
 ```sh
 macsub login work --force-browser
+```
+
+To refresh an account's vaulted login without touching the live one (other
+sessions keep running on it), add `--no-install`: the new login is saved in the
+vault only, and the active account stays as it is.
+
+```sh
+macsub login work --no-install
 ``` Without token files, macsub waits for you to enter
 the code in the browser window.
 
