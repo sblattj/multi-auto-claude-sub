@@ -89,7 +89,7 @@ macsub best --auto [--max-age 5m] [--timeout 4s]  unattended best swap (for a `c
 macsub on-limit                                Claude Code StopFailure hook: swap to the best account, notify
 macsub statusline                              status-line segment: every account's 5h/7d from the cache
 macsub refresh [name]
-macsub login <name> [--store-password] [--timeout 10m]  force the re-login ladder
+macsub login <name> [--store-password] [--timeout 10m] [--force-browser]  force the re-login ladder
 macsub doctor                                  paths, keychain, locks, Chrome port, env overrides
 ```
 
@@ -119,7 +119,15 @@ export MACSUB_GMAIL_TOKEN_FILE=/path/one.json:/path/two.json   # one file per in
 ```
 
 If no sign-in mail arrives within 2 minutes the login stops with stage
-`needs-manual` and says so. Without token files, macsub waits for you to enter
+`needs-manual` and says so.
+
+To log in fresh without touching the browser's own claude.ai session (say it is
+signed in as another account), skip the saved web session and use a throwaway,
+cookie-less browser context for this one run:
+
+```sh
+macsub login work --force-browser
+``` Without token files, macsub waits for you to enter
 the code in the browser window.
 
 ## Environment overrides

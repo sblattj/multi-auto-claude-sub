@@ -132,6 +132,12 @@ export interface LoginAgentOptions {
   mailPollMs?: number;
   /** how long the magic-link tab may take to show a code or sign in (default 45s) */
   linkPageWaitMs?: number;
+  /**
+   * open the login (and magic-link) tabs in a fresh, cookie-less browser context
+   * (Target.createBrowserContext), disposed afterwards: the browser profile's own
+   * claude.ai session is never used or touched
+   */
+  isolated?: boolean;
 }
 
 /** Finds claude.ai's emailed sign-in link (src/mail/gmail.ts). Never logs the link. */

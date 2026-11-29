@@ -188,3 +188,28 @@ test(
     }
   },
 );
+
+test("live: isolate() opens tabs in a cookie-less context and disposeIsolation() removes it", { skip: !LIVE }, async () => {
+  const base = await discoverBase();
+  assert.ok(base);
+  const conn = await CdpConnection.open(base);
+  try {
+    const browser = conn as unknown as { sendOn<T>(m: string, p: Record<string, unknown>, s: undefined): Promise<T> };
+    await conn.isolate();
+    const tab = await conn.newTab("about:blank");
+    const { targetInfos } = await browser.sendOn<{ targetInfos: Array<{ targetId: string; type?: string; browserContextId?: string }> }>("Target.getTargets", {}, undefined);
+    const mine = targetInfos.find((t) => t.targetId === tab.targetId);
+    // Vivaldi starts its own UI extension (app + workers) in every new context; only page tabs count
+    const others = targetInfos.filter((t) => t.targetId !== tab.targetId && t.type === "page");
+    assert.ok(mine?.browserContextId, "tab has a context id");
+    assert.ok(others.every((t) => t.browserContextId !== mine!.browserContextId), "no other page tab shares it");
+    const ck = await conn.send<{ cookies: unknown[] }>("Network.getCookies", { urls: ["https://claude.ai/"] });
+    assert.equal(ck.cookies.length, 0, "no claude.ai cookies in the fresh context");
+    await conn.closeTab(tab.targetId);
+    await conn.disposeIsolation();
+    const after = await browser.sendOn<{ targetInfos: Array<{ targetId: string }> }>("Target.getTargets", {}, undefined);
+    assert.ok(!after.targetInfos.some((t) => t.targetId === tab.targetId));
+  } finally {
+    conn.close();
+  }
+});

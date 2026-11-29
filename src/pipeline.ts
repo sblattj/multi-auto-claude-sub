@@ -31,6 +31,12 @@ export interface EnsureOptions {
   loginTimeoutMs?: number;
   /** skip L0/L1 and go straight to L2/L3 (macsub login) */
   force?: boolean;
+  /**
+   * skip L0/L1 AND the saved web session (L2) for this run, without marking it
+   * stale, and run the browser agent in an isolated, cookie-less browser context
+   * (macsub login --force-browser)
+   */
+  forceBrowser?: boolean;
   /** lock/config path resolution (tests) */
   env?: NodeJS.ProcessEnv;
   /** L3 agent override (tests) */
@@ -148,6 +154,9 @@ export async function ensureHealthy(
 
   // L0 + L1: freshness check + refresh-token flow with CAS re-vault
   let refreshDetail: string | undefined;
+  if (opts.forceBrowser) {
+    return browserLogin(vault, active, accountName, rec, client, opts, notify);
+  }
   if (!opts.force) {
     const r = await refreshAccount(vault, active, accountName, client, {
       hasWebSession: hasWeb,
@@ -229,6 +238,7 @@ async function browserLogin(
         otpTimeoutMs: DEFAULT_OTP_TIMEOUT_MS,
         magicLink: opts.magicLink !== undefined ? opts.magicLink : gmailMagicLinkSource({ env: opts.env ?? process.env }),
         onNotify: notify,
+        ...(opts.forceBrowser ? { isolated: true } : {}),
       },
       {
         startCallbackListener: () => ({ done, close: () => void listener.close() }),

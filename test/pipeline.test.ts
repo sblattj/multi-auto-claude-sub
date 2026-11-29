@@ -421,3 +421,42 @@ test("browser login: no sessionKey from the agent -> record has no webSession", 
   assert.equal(r.level, "refreshed");
   assert.equal("webSession" in saved, false);
 });
+
+test("ensureHealthy forceBrowser: skips refresh AND the saved web session (not marked stale), agent runs isolated", async (t) => {
+  const { env, home } = await tmpEnv();
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const vault = new FakeVault();
+  const ws = { sessionKey: "sk-ant-sid-fake-saved", savedAt: 5 };
+  vault.records.set("beta", { ...staleRec(), webSession: ws });
+  const fetched: string[] = [];
+  const fetchImpl: FetchImpl = async (url) => {
+    fetched.push(String(url));
+    return new Response("{}", { status: 500 });
+  };
+  let agentIsolated: boolean | undefined;
+  const loginAgent: typeof runLoginAgent = async (_url, opts) => {
+    agentIsolated = opts.isolated;
+    return { success: false, stage: "no-chrome", detail: "no Chrome" };
+  };
+  const r = await ensureHealthy(vault, new FakeActive(), "beta", {
+    env, fetchImpl, loginAgent, force: true, forceBrowser: true, magicLink: null, onNotify: () => {},
+  });
+  assert.equal(r.level, "needs-manual-login");
+  assert.equal(agentIsolated, true);
+  assert.deepEqual(fetched, [], "no token refresh and no web-session request");
+  assert.deepEqual(vault.records.get("beta")!.webSession, ws, "saved web session untouched, not stale");
+});
+
+test("ensureHealthy force (no forceBrowser): agent runs in the profile, not isolated", async (t) => {
+  const { env, home } = await tmpEnv();
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const vault = new FakeVault();
+  vault.records.set("beta", staleRec());
+  let agentIsolated: boolean | undefined = true;
+  const loginAgent: typeof runLoginAgent = async (_url, opts) => {
+    agentIsolated = opts.isolated;
+    return { success: false, stage: "no-chrome", detail: "no Chrome" };
+  };
+  await ensureHealthy(vault, new FakeActive(), "beta", { env, loginAgent, force: true, magicLink: null, onNotify: () => {} });
+  assert.equal(agentIsolated, undefined);
+});

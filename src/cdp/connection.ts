@@ -78,6 +78,8 @@ type EventHandler = (params: Record<string, unknown>, sessionId?: string) => voi
  * go to the browser itself.
  */
 export class CdpConnection implements CdpSender {
+  /** the isolated browser context new tabs open in (isolate()), or null for the profile */
+  private contextId: string | null = null;
   private browserWs?: WebSocket;
   private readonly sessions = new Map<string, string>(); // targetId -> sessionId
   private activeSessionId: string | null = null;
@@ -227,7 +229,7 @@ export class CdpConnection implements CdpSender {
       await this.sendOn("Target.setDiscoverTargets", { discover: true }, undefined).catch(() => undefined);
       const { targetId } = await this.sendOn<{ targetId?: string }>(
         "Target.createTarget",
-        { url, background: true },
+        { url, background: true, ...(this.contextId !== null ? { browserContextId: this.contextId } : {}) },
         undefined,
       );
       if (!targetId) throw new CdpError("Target.createTarget returned no targetId");
@@ -259,6 +261,30 @@ export class CdpConnection implements CdpSender {
     } finally {
       off();
     }
+  }
+
+  /**
+   * Open every later tab in a fresh, cookie-less browser context (an incognito-like
+   * Target.createBrowserContext): the profile's cookies are neither read nor
+   * changed. disposeOnDetach makes the browser drop it if this connection dies.
+   */
+  async isolate(): Promise<void> {
+    if (this.contextId !== null) return;
+    const { browserContextId } = await this.sendOn<{ browserContextId?: string }>(
+      "Target.createBrowserContext",
+      { disposeOnDetach: true },
+      undefined,
+    );
+    if (!browserContextId) throw new CdpError("Target.createBrowserContext returned no browserContextId");
+    this.contextId = browserContextId;
+  }
+
+  /** Dispose the isolated context (closing its tabs and cookies). No-op without one. */
+  async disposeIsolation(): Promise<void> {
+    const id = this.contextId;
+    if (id === null) return;
+    this.contextId = null;
+    await this.sendOn("Target.disposeBrowserContext", { browserContextId: id }, undefined);
   }
 
   /**

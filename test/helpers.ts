@@ -81,6 +81,7 @@ export class ScriptedAgentConn extends ScriptedConn {
 
   async newTab(url: string): Promise<{ targetId: string }> {
     this.newTabs.push(url);
+    this.tabContexts.push(this.ctx);
     const targetId = `T${this.newTabs.length}`;
     this.active = targetId;
     return { targetId };
@@ -94,6 +95,24 @@ export class ScriptedAgentConn extends ScriptedConn {
   useTab(targetId: string): void {
     this.usedTabs.push(targetId);
     this.active = targetId;
+  }
+
+  /** isolate() / disposeIsolation() calls, in order ("isolate" | "dispose") */
+  readonly isolation: string[] = [];
+  /** the context each newTab opened in (null = profile) */
+  readonly tabContexts: (string | null)[] = [];
+  isolateError: Error | null = null;
+  private ctx: string | null = null;
+
+  async isolate(): Promise<void> {
+    this.isolation.push("isolate");
+    if (this.isolateError) throw this.isolateError;
+    this.ctx = "CTX1";
+  }
+
+  async disposeIsolation(): Promise<void> {
+    this.isolation.push("dispose");
+    this.ctx = null;
   }
 
   close(): void {

@@ -17,6 +17,14 @@
   usable within 45s. The detail says which. Codes, links and mail bodies are
   never printed.
 - Fixtures of today's code form and magic-link page guard the selectors.
+- `macsub login <name> --force-browser`: skip the saved web session for this
+  run (it is not marked stale) and run the browser agent in a fresh,
+  cookie-less browser context (`Target.createBrowserContext`), disposed after
+  the login. The browser profile's own claude.ai session is never used or
+  changed, and the magic-link tab opens in the same context. If the browser
+  can't make a context, the login stops instead of falling back to the profile.
+- Error details from opening the link or typing the code never carry the
+  link, its nonce or the code.
 
 ## 0.1.14 — 2026-11-28
 

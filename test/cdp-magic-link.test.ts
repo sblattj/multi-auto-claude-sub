@@ -450,3 +450,42 @@ test("gmailTokenFiles: MACSUB_ env wins, then APINJ_, then the google_workspace_
   assert.deepEqual(gmailTokenFiles({ HOME: home, APINJ_GMAIL_TOKEN_FILE: "/x/1.json:/x/2.json" }), ["/x/1.json", "/x/2.json"]);
   assert.deepEqual(gmailTokenFiles({ HOME: home, APINJ_GMAIL_TOKEN_FILE: "/x/1.json", MACSUB_GMAIL_TOKEN_FILE: "/y.json" }), ["/y.json"]);
 });
+
+test("agent isolated: login AND magic-link tabs open in one fresh browser context, disposed after the tabs close", async () => {
+  const { handle, resolve } = deferredCallback();
+  let typed = false;
+  const conn = new ScriptedAgentConn({
+    script: [CODE_PAGE, { ok: true }, { focused: true }, { ok: true }, { x: 7, y: 8, disabled: false }],
+    repeatLast: true,
+    side: [{ state: "code", code: "424242" }],
+    onSend: (method, params) => {
+      if (method === "Input.insertText") typed = true;
+      if (typed && method === "Input.dispatchMouseEvent" && params.type === "mouseReleased") resolve({ code: "AUTHCODE", state: "ST" });
+    },
+  });
+  const res = await runLoginAgent(AUTH_URL, opts({ magicLink: source([LINK]), isolated: true }), { conn, startCallbackListener: () => handle });
+  assert.equal(res.success, true, JSON.stringify(res));
+  assert.deepEqual(conn.newTabs, [AUTH_URL, LINK]);
+  assert.deepEqual(conn.tabContexts, ["CTX1", "CTX1"], "the link tab shares the login tab's context (pending-login cookie)");
+  assert.deepEqual(conn.isolation, ["isolate", "dispose"]);
+  assert.deepEqual(conn.closedTabs, ["T2", "T1"]);
+});
+
+test("agent isolated: a failed createBrowserContext stops the login, never falls back to the profile", async () => {
+  const { handle } = deferredCallback();
+  const conn = new ScriptedAgentConn({ script: [CODE_PAGE], repeatLast: true });
+  conn.isolateError = new Error("Target.createBrowserContext: Not supported");
+  const res = await runLoginAgent(AUTH_URL, opts({ magicLink: source([LINK]), isolated: true }), { conn, startCallbackListener: () => handle });
+  assert.equal(res.success, false);
+  assert.equal(res.stage, "error");
+  assert.match(res.detail ?? "", /^could not open an isolated browser context: .*Not supported/);
+  assert.deepEqual(conn.newTabs, [], "no tab opened in the profile");
+});
+
+test("agent default (not isolated): tabs open in the profile, no context made", async () => {
+  const { handle } = deferredCallback();
+  const conn = new ScriptedAgentConn({ script: [{ kind: "unknown", where: "x" }], repeatLast: true });
+  await runLoginAgent(AUTH_URL, opts({ timeoutMs: 30 }), { conn, startCallbackListener: () => handle });
+  assert.deepEqual(conn.tabContexts, [null]);
+  assert.deepEqual(conn.isolation, []);
+});

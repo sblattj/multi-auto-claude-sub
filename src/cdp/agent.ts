@@ -34,6 +34,9 @@ export interface AgentConn extends CdpSender {
   closeTab(targetId: string): Promise<void>;
   /** route page commands to one of our tabs again (after a side tab) */
   useTab(targetId: string): void;
+  /** open later tabs in a fresh cookie-less browser context (opts.isolated) */
+  isolate?(): Promise<void>;
+  disposeIsolation?(): Promise<void>;
   close(): void;
 }
 
@@ -458,7 +461,20 @@ export async function runLoginAgent(
       conn = await CdpConnection.open(base);
     }
     let tab: { targetId: string } | null = null;
+    let isolated = false;
     try {
+      if (opts.isolated) {
+        if (!conn.isolate) {
+          return { success: false, stage: "error", detail: "this connection cannot open an isolated browser context" };
+        }
+        try {
+          await conn.isolate();
+          isolated = true;
+        } catch (e) {
+          // never fall back to the profile: that is the state isolation exists to avoid
+          return { success: false, stage: "error", detail: `could not open an isolated browser context: ${safeDetail(e)}` };
+        }
+      }
       tab = await conn.newTab(authorizeUrl);
       const loginTab = tab.targetId;
       let expectedState: string | null = null;
@@ -493,6 +509,13 @@ export async function runLoginAgent(
           await conn.closeTab(tab.targetId);
         } catch {
           /* cleanup is best-effort; never mask the real result */
+        }
+      }
+      if (isolated) {
+        try {
+          await conn.disposeIsolation?.();
+        } catch {
+          /* best effort; disposeOnDetach drops it when the connection closes */
         }
       }
       if (ownedConn && conn) conn.close();

@@ -213,7 +213,7 @@ macsub statusline                   # §12: cache-only segment; spawns a throttl
 macsub usage --refresh-cache        # §12: silent cache refresh (no token refreshes); the status line's refresher
 macsub rm <name>
 macsub refresh [name]               # L1 only
-macsub login <name> [--store-password]  # force L2/L3; --store-password saves keychain password for future auto-fills (prompt, never echo)
+macsub login <name> [--store-password] [--force-browser]  # force L2/L3; --store-password saves keychain password for future auto-fills (prompt, never echo); --force-browser skips L2 (not marked stale) and runs L3 in an isolated, cookie-less browser context
 macsub doctor                       # config paths, keychain access, locks present, TLS trust + endpoint reachability, Chrome debug port, per-account token expiries
 ```
 
