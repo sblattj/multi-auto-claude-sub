@@ -67,6 +67,8 @@ export const LINK_PAGE_WAIT_MS = 45_000;
 /** The link page's server-rendered default is its error view; trust "invalid" only after this. */
 const LINK_INVALID_GRACE_MS = 10_000;
 /** Mail clocks and ours differ a little: accept a mail this much older than the email submit. */
+/** with a mail reader: how long the code box may lag the "check your email" text before a human is asked */
+export const CODE_FIELD_GRACE_MS = 10_000;
 const MAIL_CLOCK_SKEW_MS = 15_000;
 
 /**
@@ -235,6 +237,7 @@ async function driveLoop(
     mailWaitMs: number;
     mailPollMs: number;
     linkPageWaitMs: number;
+    codeFieldGraceMs: number;
     expectedState: string | null;
     authorizeUrl: string;
     loginTab: string;
@@ -249,7 +252,8 @@ async function driveLoop(
     return t === undefined || Date.now() - t >= ACTION_COOLDOWN_MS;
   };
   let lastState = "unknown";
-  let otpNotified = false;
+  let humanNotified = false; // told a person to enter the emailed code
+  let mailAnnounced = false; // said macsub reads the sign-in mail itself
   let pwNotified = false;
   /** the field we last filled, when we first filled it, and why its submit missed */
   type FilledKind = "email-field" | "password-field" | "otp-wait";
@@ -335,8 +339,12 @@ async function driveLoop(
       case "otp-wait": {
         otpSeenAt ??= Date.now();
         if (mail === null || cls.codeField !== true) {
-          if (!otpNotified) {
-            otpNotified = true;
+          // With a mail reader, the code box usually renders a poll or two after the
+          // "check your email" text: wait for it quietly, and only hand over to a
+          // human when it never shows (a page shape the reader can't finish).
+          const fieldPending = mail !== null && Date.now() - otpSeenAt < cfg.codeFieldGraceMs;
+          if (!humanNotified && !mailAnnounced && !fieldPending) {
+            humanNotified = true;
             // a human now has to fetch the code from their inbox: give them room
             deadline = Math.max(deadline, Date.now() + cfg.otpTimeoutMs);
             const mins = Math.round((deadline - Date.now()) / 60_000);
@@ -351,8 +359,8 @@ async function driveLoop(
           break;
         }
         if (codeEntered) break; // the stall check above reports a code that did not take
-        if (!otpNotified) {
-          otpNotified = true;
+        if (!mailAnnounced) {
+          mailAnnounced = true;
           deadline = Math.max(deadline, Date.now() + cfg.mailWaitMs + cfg.linkPageWaitMs + cfg.stallMs);
           cfg.notify(`macsub: claude.ai emailed a sign-in link — reading it from ${mail.describe}`);
         }
@@ -492,6 +500,7 @@ export async function runLoginAgent(
           mailWaitMs: opts.mailWaitMs ?? DEFAULT_MAIL_WAIT_MS,
           mailPollMs: opts.mailPollMs ?? MAIL_POLL_MS,
           linkPageWaitMs: opts.linkPageWaitMs ?? LINK_PAGE_WAIT_MS,
+          codeFieldGraceMs: opts.codeFieldGraceMs ?? CODE_FIELD_GRACE_MS,
           expectedState,
           authorizeUrl,
           loginTab,

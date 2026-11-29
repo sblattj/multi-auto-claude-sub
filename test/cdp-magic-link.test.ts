@@ -489,3 +489,38 @@ test("agent default (not isolated): tabs open in the profile, no context made", 
   assert.deepEqual(conn.tabContexts, [null]);
   assert.deepEqual(conn.isolation, []);
 });
+
+test("agent: code box renders a poll after the 'check your email' text -> announces the mail reader, never the human message", async () => {
+  const { handle, resolve } = deferredCallback();
+  let typed = false;
+  const conn = new ScriptedAgentConn({
+    // 1st poll: otp text, no code box yet (what AUTH's A4 run saw); 2nd: the box
+    script: [{ kind: "otp-wait", where: "claude.ai/login" }, CODE_PAGE, { ok: true }, { focused: true }, { ok: true }, { x: 7, y: 8, disabled: false }],
+    repeatLast: true,
+    side: [{ state: "code", code: "424242" }],
+    onSend: (method, params) => {
+      if (method === "Input.insertText") typed = true;
+      if (typed && method === "Input.dispatchMouseEvent" && params.type === "mouseReleased") resolve({ code: "AUTHCODE", state: "ST" });
+    },
+  });
+  const notes: string[] = [];
+  const res = await runLoginAgent(AUTH_URL, opts({ magicLink: source([LINK]), mailPollMs: 0, onNotify: (m) => notes.push(m) }), {
+    conn,
+    startCallbackListener: () => handle,
+  });
+  assert.equal(res.success, true, JSON.stringify(res));
+  assert.deepEqual(notes.filter((n) => /one-time code required/.test(n)), [], "no human hand-off");
+  assert.equal(notes.filter((n) => /emailed a sign-in link .* 2 Gmail inboxes/.test(n)).length, 1, "the marker line printed once");
+});
+
+test("agent: with a mail reader but no code box after the grace period -> asks a human once", async () => {
+  const { handle } = deferredCallback();
+  const conn = new ScriptedAgentConn({ script: [{ kind: "otp-wait", where: "claude.ai/login" }], repeatLast: true });
+  const notes: string[] = [];
+  await runLoginAgent(AUTH_URL, opts({ magicLink: source([LINK]), codeFieldGraceMs: 30, timeoutMs: 200, otpTimeoutMs: 0, onNotify: (m) => notes.push(m) }), {
+    conn,
+    startCallbackListener: () => handle,
+  });
+  assert.equal(notes.filter((n) => /one-time code required/.test(n)).length, 1);
+  assert.equal(notes.filter((n) => /emailed a sign-in link/.test(n)).length, 0);
+});

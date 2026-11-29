@@ -25,6 +25,9 @@
   can't make a context, the login stops instead of falling back to the profile.
 - Error details from opening the link or typing the code never carry the
   link, its nonce or the code.
+- With a mail reader configured, the agent waits up to 10s for the code box
+  to render after "check your email" instead of telling you to enter the code
+  by hand (and then never saying it reads the mail itself).
 
 ## 0.1.14 — 2026-11-28
 

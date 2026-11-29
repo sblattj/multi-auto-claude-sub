@@ -132,6 +132,8 @@ export interface LoginAgentOptions {
   mailPollMs?: number;
   /** how long the magic-link tab may take to show a code or sign in (default 45s) */
   linkPageWaitMs?: number;
+  /** with a magicLink source: how long the code box may lag the "check your email" text before a human is asked (default 10s) */
+  codeFieldGraceMs?: number;
   /**
    * open the login (and magic-link) tabs in a fresh, cookie-less browser context
    * (Target.createBrowserContext), disposed afterwards: the browser profile's own
