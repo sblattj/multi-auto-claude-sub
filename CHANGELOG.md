@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.1.16 - 2026-11-29
+
+- `macsub swap` no longer files a login made outside macsub under the wrong
+  name (#9). Before re-vaulting the outgoing account it checks the live
+  `oauthAccount` (email, and organization uuid when both have one) against the
+  active record. On a mismatch it saves the live login under the one vaulted
+  record it does match, with a warning, or stops with
+  `failed-live-account-mismatch` before changing anything and tells you to
+  `macsub add` it. A vault copy with other tokens that expire later than the
+  live ones (see `--no-install`) is kept.
+- `macsub add <name>` merges into an existing record instead of replacing it
+  (#10): the saved claude.ai web session, `lastRefreshedAt` and other fields
+  survive. `--session-key` still replaces the web session. If the name held a
+  different account, its web session is dropped (with a warning). With no live
+  identity, the existing identity is kept rather than the `(unknown)`
+  placeholder.
+- `macsub login <name> --no-install` (#11): run the re-login ladder and save the
+  result in the vault only. The live credential, the live `oauthAccount` and the
+  active account stay as they are. The success message now says whether the
+  login was installed.
+- The browser login checks the account the token endpoint reports: tokens for a
+  different account than `<name>` are not saved or installed (stage
+  `needs-manual-login`, with a `--force-browser` hint).
+
 ## 0.1.15 — 2026-11-28
 
 - `macsub login` finishes claude.ai's emailed sign-in step unattended. After
