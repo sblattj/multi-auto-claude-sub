@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.1.13 — 2026-11-28
+
+- Fix `macsub login` hanging in Vivaldi at `Emulation.setFocusEmulationEnabled`.
+  Vivaldi wedges a tab that anything attaches to in its first milliseconds, and
+  the old code connected to the tab straight after `/json/new`. The login tab
+  now opens with `Target.createTarget` (in the background), waits for the tab's
+  first `Target.targetInfoChanged` (up to 2s), then attaches a flat session, the
+  way cdp-toolkit's `createSettledTarget` does. The tab closes with
+  `Target.closeTarget`, falling back to `/json/close`.
+- The port change in this release (the docs' default CDP port 9333 -> 9222) does
+  not explain the hang: it changed only SPEC.md, the code already probed 9222
+  first, and the old tab-opening code hung on 9222 too.
+- Fix the email fill on Vivaldi: `Input.insertText` changes nothing on a tab that
+  never had a trusted click, so when the trusted insert does not land the agent
+  now commits it in-page with `execCommand('insertText')`.
+- `macsub --version` (also `-v`, `version`) prints the installed version.
+
 ## 0.1.12 — 2026-10-23
 
 - A successful browser login now saves the claude.ai session cookie
