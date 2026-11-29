@@ -171,7 +171,8 @@ test("agent: code page + sign-in mail -> opens the link in a side tab, types its
   let typed = false;
   const conn = new ScriptedAgentConn({
     // login tab: classify; focusAndType(code) gates; Verify button
-    script: [CODE_PAGE, { ok: true }, { focused: true }, { ok: true }, { x: 7, y: 8, disabled: false }],
+    // the mail is not there on the first read (the usual case): two code-page polls, then the fill
+    script: [CODE_PAGE, CODE_PAGE, { ok: true }, { focused: true }, { ok: true }, { x: 7, y: 8, disabled: false }],
     repeatLast: true,
     side: [{ state: "waiting" }, { state: "code", code: "424242" }],
     onSend: (method, params) => {
@@ -181,10 +182,10 @@ test("agent: code page + sign-in mail -> opens the link in a side tab, types its
       }
     },
   });
-  const mail = source([LINK]);
+  const mail = source([null, LINK]);
   const notes: string[] = [];
   const started = Date.now();
-  const res = await runLoginAgent(AUTH_URL, opts({ magicLink: mail, onNotify: (m) => notes.push(m) }), {
+  const res = await runLoginAgent(AUTH_URL, opts({ magicLink: mail, mailPollMs: 0, onNotify: (m) => notes.push(m) }), {
     conn,
     startCallbackListener: () => handle,
   });
@@ -196,11 +197,40 @@ test("agent: code page + sign-in mail -> opens the link in a side tab, types its
   assert.deepEqual(conn.sendsOf("Input.insertText"), [{ text: "424242" }]);
   const lastEvalTab = conn.evalTabs.at(-1);
   assert.equal(lastEvalTab, "T1", "the Verify lookup ran on the login tab");
+  assert.equal(mail.calls.length, 2, "read again after an empty inbox");
   assert.equal(mail.calls[0]!.email, "me@example.com");
   assert.ok(mail.calls[0]!.since <= started && mail.calls[0]!.since >= started - 20_000, "since = login start minus skew");
   assert.equal(notes.length, 1);
   assert.match(notes[0]!, /emailed a sign-in link .* 2 Gmail inboxes/);
   for (const n of notes) assert.doesNotMatch(n, /424242|n0nce|magic-link/);
+});
+
+test("agent: errors while opening the link or typing the code never carry the link, nonce or code", async () => {
+  {
+    const { handle } = deferredCallback();
+    const conn = new ScriptedAgentConn({ script: [CODE_PAGE], repeatLast: true });
+    const orig = conn.newTab.bind(conn);
+    conn.newTab = async (url: string) => {
+      if (url === LINK) throw new Error(`Target.createTarget: bad url ${LINK} (n0nce)`);
+      return orig(url);
+    };
+    const res = await runLoginAgent(AUTH_URL, opts({ magicLink: source([LINK]) }), { conn, startCallbackListener: () => handle });
+    assert.equal(res.stage, "needs-manual");
+    assert.match(res.detail ?? "", /^opening the sign-in link failed: /);
+    assert.doesNotMatch(res.detail ?? "", /n0nce|bWVAZXhhbXBsZS5jb20/);
+  }
+  {
+    const { handle } = deferredCallback();
+    const conn = new ScriptedAgentConn({
+      script: [CODE_PAGE, new Error("Runtime.evaluate threw: SyntaxError near 424242")],
+      repeatLast: true,
+      side: [{ state: "code", code: "424242" }],
+    });
+    const res = await runLoginAgent(AUTH_URL, opts({ magicLink: source([LINK]) }), { conn, startCallbackListener: () => handle });
+    assert.equal(res.stage, "needs-manual");
+    assert.match(res.detail ?? "", /^typing the verification code failed: /);
+    assert.doesNotMatch(res.detail ?? "", /424242/);
+  }
 });
 
 test("agent: 'Continue as' link page -> trusted click there, then the login tab reloads the authorize URL", async () => {

@@ -121,6 +121,13 @@ function safeDetail(e: unknown): string {
   return redact(e instanceof Error ? e.message : String(e));
 }
 
+/** Drop every occurrence of the sign-in link, its parts and the code from a message. */
+function scrub(msg: string, secrets: string[]): string {
+  let out = msg;
+  for (const s of secrets) if (s.length >= 4) out = out.split(s).join("<redacted>");
+  return out;
+}
+
 async function raceCallback(
   done: Promise<{ code: string; state: string }>,
   ms: number,
@@ -366,7 +373,13 @@ async function driveLoop(
         }
         if (link !== null && !usedLinks.has(link)) {
           usedLinks.add(link);
-          const out = await followMagicLink(conn, link, cfg.loginTab, cfg.pollMs, cfg.linkPageWaitMs);
+          const secrets = [link, ...link.slice(link.indexOf("#") + 1).split(":")];
+          let out: LinkOutcome;
+          try {
+            out = await followMagicLink(conn, link, cfg.loginTab, cfg.pollMs, cfg.linkPageWaitMs);
+          } catch (e) {
+            return { success: false, stage: "needs-manual", detail: `opening the sign-in link failed: ${scrub(safeDetail(e), secrets)}` };
+          }
           link = null;
           if (out.kind === "manual") {
             return { success: false, stage: "needs-manual", detail: `${out.reason} (last page state: ${lastState})` };
@@ -379,6 +392,8 @@ async function driveLoop(
           let code = out.code;
           try {
             await focusAndType(conn, CODE_FIELD_EXPR, code);
+          } catch (e) {
+            return { success: false, stage: "needs-manual", detail: `typing the verification code failed: ${scrub(safeDetail(e), [code])}` };
           } finally {
             code = "";
           }
