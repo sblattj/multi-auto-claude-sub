@@ -11,6 +11,7 @@ import type { AccountRecord, ActiveState, Vault } from "./types.js";
 import { pathsFor } from "./paths.js";
 import { createVault, readVaultConfig, updateVaultConfig, type SwapMode } from "./vault/store.js";
 import { createActiveState } from "./vault/credentials.js";
+import { buildAddedRecord } from "./vault/add.js";
 import { swap } from "./swap/swap.js";
 import { detectLiveSessions } from "./swap/sessions.js";
 import { assess } from "./oauth/health.js";
@@ -55,10 +56,12 @@ Usage:
   macsub rm <name>                               remove an account from the vault
   macsub rename <old> <new>                      rename a vaulted account
   macsub refresh [name]                          refresh tokens (L1) for account (default: active)
-  macsub login <name> [--store-password] [--timeout 10m] [--force-browser]
+  macsub login <name> [--store-password] [--timeout 10m] [--force-browser] [--no-install]
                                                  force re-login: saved web session, then browser agent
                                                  (--force-browser: skip the saved session; fresh
                                                  cookie-less browser context, profile untouched)
+                                                 (--no-install: save the new login in the vault only;
+                                                 the live login and active account stay as they are)
                                                  (browser wait: --timeout, else $MACSUB_LOGIN_TIMEOUT,
                                                  else 3m; at least 10m once an email code is asked for)
   macsub --version                               print the installed macsub version
@@ -328,16 +331,16 @@ async function main(): Promise<number> {
       const cred = await active.readCredential();
       if (cred === null) usage("no Claude Code login found — run `claude auth login` first, then `macsub add <name>`");
       const identity = await active.readOauthAccount();
-      const rec: AccountRecord = {
+      const { record: rec, replacedOtherAccount } = buildAddedRecord({
         name,
+        existing: await vault.get(name),
         credential: cred,
-        oauthAccount:
-          identity ?? { emailAddress: "(unknown)", accountUuid: "", organizationUuid: "" },
-        savedAt: Date.now(),
-        ...(values["session-key"]
-          ? { webSession: { sessionKey: String(values["session-key"]), savedAt: Date.now() } }
-          : {}),
-      };
+        identity,
+        ...(values["session-key"] ? { sessionKey: String(values["session-key"]) } : {}),
+      });
+      if (replacedOtherAccount) {
+        log.warn(`"${name}" held another account; replaced it (its saved web session was dropped)`);
+      }
       await vault.save(rec);
       await vault.setActive(name);
       log.info(`vaulted "${name}" (${rec.oauthAccount.emailAddress})`);
@@ -579,7 +582,12 @@ async function main(): Promise<number> {
     case "login": {
       const { values, positionals } = parseArgs({
         args: rest,
-        options: { "store-password": { type: "boolean" }, timeout: { type: "string" }, "force-browser": { type: "boolean" } },
+        options: {
+          "store-password": { type: "boolean" },
+          timeout: { type: "string" },
+          "force-browser": { type: "boolean" },
+          "no-install": { type: "boolean" },
+        },
         allowPositionals: true,
       });
       const name = positionals[0];
@@ -606,12 +614,19 @@ async function main(): Promise<number> {
       const result = await ensureHealthy(vault, active, name, {
         force: true,
         ...(values["force-browser"] ? { forceBrowser: true } : {}),
+        ...(values["no-install"] ? { install: false } : {}),
         ...(password !== undefined ? { password } : {}),
         ...(loginTimeoutMs !== undefined ? { loginTimeoutMs } : {}),
         onNotify: (m) => log.warn(m),
       });
       if (result.level === "refreshed") {
-        log.info(`re-logged-in ${rec.oauthAccount.emailAddress} and installed`);
+        if (values["no-install"]) {
+          log.info(`re-logged-in ${rec.oauthAccount.emailAddress}; saved in the vault only (live login untouched)`);
+        } else if ((await vault.activeAccount()) === name) {
+          log.info(`re-logged-in ${rec.oauthAccount.emailAddress} and installed`);
+        } else {
+          log.info(`re-logged-in ${rec.oauthAccount.emailAddress}; saved in the vault (not the active account, nothing installed)`);
+        }
         return 0;
       }
       log.err(`login failed (${result.level})${result.detail ? `: ${result.detail}` : ""}`);

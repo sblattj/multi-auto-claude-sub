@@ -91,7 +91,13 @@ export class OAuthClient {
   }
 
   async exchangeCode(args: ExchangeCodeArgs): Promise<ClaudeAiOauth> {
-    return this.#tokenRequest(
+    return (await this.exchangeCodeWithAccount(args)).oauth;
+  }
+
+  /** exchangeCode plus the account email the token endpoint reports
+   *  (`account.email_address`), when it reports one. */
+  async exchangeCodeWithAccount(args: ExchangeCodeArgs): Promise<{ oauth: ClaudeAiOauth; accountEmail?: string }> {
+    const text = await this.#tokenRequestText(
       {
         grant_type: "authorization_code",
         code: args.code,
@@ -100,11 +106,17 @@ export class OAuthClient {
         code_verifier: args.codeVerifier,
         state: args.state,
       },
-      {},
     );
+    const oauth = parseTokenResponse(text, {}, this.#now());
+    const accountEmail = tokenResponseEmail(text);
+    return accountEmail !== undefined ? { oauth, accountEmail } : { oauth };
   }
 
   async #tokenRequest(params: Record<string, string>, fallback: Partial<ClaudeAiOauth>): Promise<ClaudeAiOauth> {
+    return parseTokenResponse(await this.#tokenRequestText(params), fallback, this.#now());
+  }
+
+  async #tokenRequestText(params: Record<string, string>): Promise<string> {
     const res = await this.#fetch(TOKEN_URL, {
       method: "POST",
       headers: {
@@ -118,7 +130,18 @@ export class OAuthClient {
     if (!res.ok) {
       throw parseOauthError(res.status, text);
     }
-    return parseTokenResponse(text, fallback, this.#now());
+    return text;
+  }
+}
+
+/** `account.email_address` from a token response body, if present. */
+function tokenResponseEmail(body: string): string | undefined {
+  try {
+    const acc = (JSON.parse(body) as { account?: { email_address?: unknown } }).account;
+    const e = acc?.email_address;
+    return typeof e === "string" && e.length > 0 ? e : undefined;
+  } catch {
+    return undefined;
   }
 }
 

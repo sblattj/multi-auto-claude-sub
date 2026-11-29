@@ -460,3 +460,127 @@ test("ensureHealthy force (no forceBrowser): agent runs in the profile, not isol
   await ensureHealthy(vault, new FakeActive(), "beta", { env, loginAgent, force: true, magicLink: null, onNotify: () => {} });
   assert.equal(agentIsolated, undefined);
 });
+
+// ---- #11: macsub login --no-install ----
+
+/** routedFetch plus claude.ai's PKCE authorize (L2 web-session login) */
+function websessionFetch(): FetchImpl {
+  const base = routedFetch("beta@example.com");
+  return async (url, init) => {
+    if (String(url).startsWith("https://claude.ai/v1/oauth/") && String(url).endsWith("/authorize")) {
+      return new Response(JSON.stringify({ authorization_code: "CODE" }), { status: 200 });
+    }
+    return base(url, init);
+  };
+}
+
+async function activeBrowserLogin(
+  t: { after: (fn: () => Promise<void>) => void },
+  install: boolean | undefined,
+): Promise<{ r: Awaited<ReturnType<typeof ensureHealthy>>; vault: FakeVault; active: FakeActive }> {
+  const { env, home } = await tmpEnv();
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const vault = new FakeVault();
+  vault.records.set("beta", staleRec());
+  vault.active = "beta";
+  const liveCred = { claudeAiOauth: oauth("beta-live", Date.now() + HOUR) };
+  const active = new FakeActive(liveCred, acc("beta@example.com"));
+  const loginAgent: typeof runLoginAgent = async (url) => ({
+    success: true,
+    stage: "authorized",
+    callback: { code: "CODE", state: new URL(url).searchParams.get("state") ?? "" },
+  });
+  const r = await ensureHealthy(vault, active, "beta", {
+    env, fetchImpl: routedFetch("beta@example.com"), loginAgent, force: true, magicLink: null, onNotify: () => {},
+    ...(install !== undefined ? { install } : {}),
+  });
+  return { r, vault, active };
+}
+
+test("ensureHealthy install:false (#11): active account re-login saved in the vault only, live state untouched", async (t) => {
+  const { r, vault, active } = await activeBrowserLogin(t, false);
+  assert.equal(r.level, "refreshed");
+  assert.equal(vault.records.get("beta")!.credential.claudeAiOauth.accessToken, "sk-ant-fake-access-new");
+  assert.deepEqual(active.writes, [], "no credential installed");
+  assert.deepEqual(active.merges, [], "no identity merged");
+  assert.equal(active.cred!.claudeAiOauth.accessToken, oauth("beta-live", 0).accessToken);
+  assert.equal(vault.active, "beta", "active account unchanged");
+});
+
+test("ensureHealthy (default): active account re-login is installed", async (t) => {
+  const { r, active } = await activeBrowserLogin(t, undefined);
+  assert.equal(r.level, "refreshed");
+  assert.equal(active.writes.length, 1);
+});
+
+test("ensureHealthy install:false (#11): web-session (L2) re-login is not installed either", async (t) => {
+  const { env, home } = await tmpEnv();
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const vault = new FakeVault();
+  vault.records.set("beta", { ...staleRec(), webSession: { sessionKey: "sk-ant-sid-fake-saved", savedAt: 5 } });
+  vault.active = "beta";
+  const active = new FakeActive();
+  const r = await ensureHealthy(vault, active, "beta", {
+    env, fetchImpl: websessionFetch(), force: true, install: false, magicLink: null, onNotify: () => {},
+    loginAgent: async () => ({ success: false, stage: "no-chrome", detail: "agent must not run" }),
+  });
+  assert.equal(r.level, "refreshed", JSON.stringify(r));
+  assert.deepEqual(active.writes, []);
+  assert.deepEqual(active.merges, []);
+});
+
+// ---- the browser login is checked against the account it is for ----
+
+function fetchReportingAccount(email: string): FetchImpl {
+  return async (url) => {
+    if (url === "https://platform.claude.com/v1/oauth/token") {
+      return new Response(
+        JSON.stringify({
+          access_token: "sk-ant-fake-access-new",
+          refresh_token: "sk-ant-fake-refresh-new",
+          expires_in: 3600,
+          account: { uuid: "u-1", email_address: email },
+        }),
+        { status: 200 },
+      );
+    }
+    return new Response("{}", { status: 404 });
+  };
+}
+
+for (const install of [true, false]) {
+  test(`browser login (install ${install}): tokens for ANOTHER account are not saved or installed`, async (t) => {
+    const { env, home } = await tmpEnv();
+    t.after(() => rm(home, { recursive: true, force: true }));
+    const vault = new FakeVault();
+    const before = staleRec();
+    vault.records.set("beta", structuredClone(before));
+    vault.active = "beta";
+    const active = new FakeActive();
+    const loginAgent: typeof runLoginAgent = async (url) => ({
+      success: true, stage: "authorized", callback: { code: "CODE", state: new URL(url).searchParams.get("state") ?? "" },
+    });
+    const r = await ensureHealthy(vault, active, "beta", {
+      env, fetchImpl: fetchReportingAccount("someone-else@example.com"), loginAgent, force: true, install, magicLink: null, onNotify: () => {},
+    });
+    assert.equal(r.level, "needs-manual-login");
+    assert.match(r.detail ?? "", /someone-else@example\.com/);
+    assert.deepEqual(vault.records.get("beta"), before, "vault record unchanged");
+    assert.deepEqual(active.writes, []);
+  });
+}
+
+test("browser login: token response naming the same account (any case) is saved", async (t) => {
+  const { env, home } = await tmpEnv();
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const vault = new FakeVault();
+  vault.records.set("beta", staleRec());
+  const loginAgent: typeof runLoginAgent = async (url) => ({
+    success: true, stage: "authorized", callback: { code: "CODE", state: new URL(url).searchParams.get("state") ?? "" },
+  });
+  const r = await ensureHealthy(vault, new FakeActive(), "beta", {
+    env, fetchImpl: fetchReportingAccount("Beta@Example.com"), loginAgent, force: true, magicLink: null, onNotify: () => {},
+  });
+  assert.equal(r.level, "refreshed");
+  assert.equal(vault.records.get("beta")!.credential.claudeAiOauth.accessToken, "sk-ant-fake-access-new");
+});

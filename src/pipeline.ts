@@ -37,6 +37,12 @@ export interface EnsureOptions {
    * (macsub login --force-browser)
    */
   forceBrowser?: boolean;
+  /**
+   * false: save a re-login (L2/L3) in the vault only; never install it into
+   * Claude Code's live state, even for the active account (macsub login
+   * --no-install). Use with force: L0/L1 of the active account always install.
+   */
+  install?: boolean;
   /** lock/config path resolution (tests) */
   env?: NodeJS.ProcessEnv;
   /** L3 agent override (tests) */
@@ -178,7 +184,7 @@ export async function ensureHealthy(
       const credential = await websessionLogin(rec.webSession.sessionKey, rec.oauthAccount.emailAddress, opts.fetchImpl);
       const updated: AccountRecord = { ...rec, credential, lastRefreshedAt: Date.now() };
       await vault.save(updated);
-      if (await isActiveAccount(vault, accountName)) {
+      if (opts.install !== false && (await isActiveAccount(vault, accountName))) {
         await installFreshCredential(active, updated, opts.env ? { env: opts.env } : {});
       }
       return { level: "refreshed", credential: updated.credential };
@@ -269,7 +275,17 @@ async function browserLogin(
   if (cbState !== state) {
     return { level: "needs-manual-login", detail: "OAuth state mismatch on callback" };
   }
-  const oauth = await client.exchangeCode({ code, redirectUri, codeVerifier: verifier, state });
+  const { oauth, accountEmail } = await client.exchangeCodeWithAccount({ code, redirectUri, codeVerifier: verifier, state });
+  // The browser may have been signed in to another account: never save its
+  // tokens under this name.
+  const expected = rec.oauthAccount.emailAddress;
+  if (accountEmail !== undefined && expected.includes("@") && accountEmail.toLowerCase() !== expected.toLowerCase()) {
+    return {
+      level: "needs-manual-login",
+      detail: `the browser signed in as ${accountEmail}, not ${expected}; nothing was saved. ` +
+        `Retry with: macsub login ${accountName} --force-browser`,
+    };
+  }
   let webSession: WebSession | undefined;
   if (result.sessionKey) {
     // Never save a cookie that belongs to another account. Reasons below never include the value.
@@ -292,7 +308,7 @@ async function browserLogin(
     ...(webSession ? { webSession } : {}),
   };
   await vault.save(updated);
-  if (await isActiveAccount(vault, accountName)) {
+  if (opts.install !== false && (await isActiveAccount(vault, accountName))) {
     await installFreshCredential(active, updated, opts.env ? { env: opts.env } : {});
   }
   return { level: "refreshed", credential: updated.credential };
