@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.14 — 2026-11-28
+
+- Fix `macsub login` sitting on claude.ai's email step until it timed out. The
+  email went in, but the agent never clicked Continue: the submit button holds
+  two labels, "Continue with email" and a hidden "Continue with SSO", and its
+  `textContent` joins both, so the filter that skips Google/Apple/SSO buttons
+  threw out the only real submit. The agent now matches on the button's shown
+  text. A fixture of today's login form guards it.
+- The login now gives up after 60s on a field it already filled, with stage
+  `stuck` and the reason the submit missed (for example "no submit button
+  found"), instead of waiting out the whole timeout (12 minutes in one run).
+
 ## 0.1.13 — 2026-11-28
 
 - Fix `macsub login` hanging in Vivaldi at `Emulation.setFocusEmulationEnabled`.

@@ -308,3 +308,39 @@ test("runLoginAgent: otpTimeoutMs never shortens a longer base timeout", async (
   });
   assert.equal(res.success, true);
 });
+
+test("runLoginAgent: email filled but the page never moves on -> stage stuck after stallMs, not the full timeout", async () => {
+  const { handle } = deferredCallback();
+  const emailField = { kind: "email-field", x: 1, y: 2, where: "claude.ai/login" };
+  const conn = new ScriptedAgentConn({
+    // classify, focus, focused gate, value check, CONTINUE_BUTTON_EXPR -> null, then the page never changes
+    script: [emailField, { ok: true }, { focused: true }, { ok: true }, null, emailField],
+    repeatLast: true,
+  });
+  const started = Date.now();
+  const res = await runLoginAgent(AUTH_URL, opts({ timeoutMs: 4000, pollMs: 2, stallMs: 60 }), {
+    conn,
+    startCallbackListener: () => handle,
+  });
+  assert.equal(res.success, false);
+  assert.equal(res.stage, "stuck");
+  assert.match(res.detail ?? "", /filled the email field but the page did not move on/);
+  assert.match(res.detail ?? "", /no submit button found/);
+  assert.match(res.detail ?? "", /email-field at claude\.ai\/login/);
+  assert.ok(Date.now() - started < 2000, "gave up at the stall, well before timeoutMs");
+  assert.deepEqual(conn.closedTabs, ["T1"]);
+});
+
+test("runLoginAgent: page moves past the email field -> no stuck", async () => {
+  const { handle } = deferredCallback();
+  const emailField = { kind: "email-field", x: 1, y: 2 };
+  const conn = new ScriptedAgentConn({
+    script: [emailField, { ok: true }, { focused: true }, { ok: true }, { x: 5, y: 6, disabled: false }, { kind: "otp-wait" }],
+    repeatLast: true,
+  });
+  const res = await runLoginAgent(AUTH_URL, opts({ timeoutMs: 200, pollMs: 2, stallMs: 30 }), {
+    conn,
+    startCallbackListener: () => handle,
+  });
+  assert.equal(res.stage, "timeout", "otp-wait is progress: the stall clock is cleared");
+});

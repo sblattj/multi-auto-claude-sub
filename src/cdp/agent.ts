@@ -45,6 +45,12 @@ const DEFAULT_TIMEOUT_MS = 180_000;
 const DEFAULT_POLL_MS = 500;
 /** Min gap between repeating the same page action (page may lag after a click). */
 const ACTION_COOLDOWN_MS = 3_000;
+/**
+ * Fail fast once the agent has filled a field and the page still shows that
+ * same field this long afterwards: the submit is not landing, and waiting out
+ * the whole login timeout (12 min in one real run) only hides that.
+ */
+export const DEFAULT_STALL_MS = 60_000;
 
 /**
  * Default localhost callback listener: binds 127.0.0.1 on the port named in the
@@ -118,19 +124,20 @@ async function raceCallback(
   }
 }
 
-async function clickContinue(conn: CdpSender): Promise<boolean> {
+/** Click the email/password form's submit. Returns why it did not, or null once clicked. */
+async function clickContinue(conn: CdpSender): Promise<string | null> {
   const raw = await evalInPage(conn, CONTINUE_BUTTON_EXPR);
   if (
     typeof raw !== "object" ||
     raw === null ||
     (raw as Record<string, unknown>).disabled === true
   ) {
-    return false;
+    return raw === null || typeof raw !== "object" ? "no submit button found" : "submit button disabled";
   }
   const r = raw as Record<string, unknown>;
-  if (typeof r.x !== "number" || typeof r.y !== "number") return false;
+  if (typeof r.x !== "number" || typeof r.y !== "number") return "submit button has no position";
   await trustedClick(conn, { x: r.x, y: r.y });
-  return true;
+  return null;
 }
 
 async function driveLoop(
@@ -141,6 +148,7 @@ async function driveLoop(
     timeoutMs: number;
     otpTimeoutMs: number;
     pollMs: number;
+    stallMs: number;
     expectedState: string | null;
     notify: (m: string) => void;
   },
@@ -155,6 +163,12 @@ async function driveLoop(
   let lastState = "unknown";
   let otpNotified = false;
   let pwNotified = false;
+  /** the field we last filled, when we first filled it, and why its submit missed */
+  let filled: { kind: "email-field" | "password-field"; at: number; submit: string | null } | null = null;
+  const firstFilledAt = (kind: "email-field" | "password-field"): number => {
+    const f = filled as { kind: string; at: number } | null;
+    return f !== null && f.kind === kind ? f.at : Date.now();
+  };
 
   for (;;) {
     const remaining = deadline - Date.now();
@@ -177,6 +191,17 @@ async function driveLoop(
 
     const cls = parseClassification(await evalInPage(conn, PAGE_CLASSIFIER_EXPR));
     lastState = cls.where ? `${cls.kind} at ${cls.where}` : cls.kind;
+    if (filled && cls.kind !== filled.kind) filled = null; // the page moved on
+    if (filled && Date.now() - filled.at >= cfg.stallMs) {
+      const field = filled.kind === "email-field" ? "email" : "password";
+      return {
+        success: false,
+        stage: "stuck",
+        detail:
+          `filled the ${field} field but the page did not move on within ${Math.round(cfg.stallMs / 1000)}s` +
+          ` (${filled.submit ?? "submit was clicked"}; last page state: ${lastState})`,
+      };
+    }
     switch (cls.kind) {
       case "authorize-button": {
         // clickFocusGated semantics: keep polling while disabled; trusted-click once enabled.
@@ -190,7 +215,8 @@ async function driveLoop(
         if (canAct("email")) {
           lastActed.set("email", Date.now());
           await focusAndType(conn, EMAIL_FIELD_EXPR, opts.email);
-          await clickContinue(conn);
+          const missed = await clickContinue(conn);
+          filled = { kind: "email-field", at: firstFilledAt("email-field"), submit: missed };
         }
         break;
       }
@@ -199,7 +225,8 @@ async function driveLoop(
           if (canAct("password")) {
             lastActed.set("password", Date.now());
             await focusAndType(conn, PASSWORD_FIELD_EXPR, opts.password);
-            await clickContinue(conn);
+            const missed = await clickContinue(conn);
+            filled = { kind: "password-field", at: firstFilledAt("password-field"), submit: missed };
           }
         } else if (!pwNotified) {
           pwNotified = true;
@@ -287,6 +314,7 @@ export async function runLoginAgent(
           timeoutMs: opts.timeoutMs ?? DEFAULT_TIMEOUT_MS,
           otpTimeoutMs: opts.otpTimeoutMs ?? 0,
           pollMs: opts.pollMs ?? DEFAULT_POLL_MS,
+          stallMs: opts.stallMs ?? DEFAULT_STALL_MS,
           expectedState,
           notify,
         }),

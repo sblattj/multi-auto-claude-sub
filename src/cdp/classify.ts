@@ -45,10 +45,23 @@ export const PASSWORD_FIELD_EXPR = visibleField("password");
  * field (null if none). Prefers the submit button of that field's own form; the
  * text fallback skips third-party sign-in buttons. Login pages list "Continue with
  * Google" before "Continue with email", so a first-match /continue/ clicks Google.
+ *
+ * The label is the button's SHOWN text: subtrees with the hidden attribute or
+ * display:none are skipped. claude.ai's submit (2026-11-28) holds two labels,
+ * "Continue with email" and a hidden "Continue with SSO"; its textContent joins
+ * both, the /sso/ provider filter then rejected the only real submit, and the
+ * email step never advanced (test/fixtures/claude-login-email-form.html).
  */
 export const CONTINUE_BUTTON_EXPR = `(() => {
   const visible = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
-  const label = (b) => (b.textContent || b.value || "").trim();
+  const shown = (n) => {
+    if (n.nodeType === 3) return n.nodeValue || "";
+    if (n.nodeType !== 1) return "";
+    if (n.hidden) return "";
+    if (typeof getComputedStyle === "function") { try { if (getComputedStyle(n).display === "none") return ""; } catch (e) {} }
+    return Array.from(n.childNodes).map(shown).join("");
+  };
+  const label = (b) => (b.childNodes ? shown(b) : (b.textContent || "")).trim() || String(b.value || "").trim();
   const thirdParty = /google|apple|sso|microsoft|github|passkey/i;
   const field = Array.from(document.querySelectorAll("input[type='email'],input[type='password']")).find(visible);
   const inForm = field && field.form

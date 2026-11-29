@@ -146,7 +146,12 @@ Attach-only (never launches Chrome). Base URL: `$CDP_BASE` if set, else probe
      `Input.insertText` the email, then trusted-click the submit button of the
      field's own form. Login pages list "Continue with Google" before "Continue
      with email", so never click by first `/continue/` text match; skip
-     Google/Apple/SSO/etc. buttons in any text fallback.
+     Google/Apple/SSO/etc. buttons in any text fallback. Match on the button's
+     SHOWN text (skip `hidden` and `display:none` subtrees), never
+     `textContent`: claude.ai's submit holds a hidden "Continue with SSO" label.
+   - If the page still shows the field the agent filled 60s after the fill
+     (`stallMs`), stop with stage `stuck` and say why the submit missed, instead
+     of waiting out the whole login timeout.
    - Every classification carries `where` (host + path, never the query) so a
      timeout names the page the agent stalled on.
    - password field → fill ONLY if `options.password` provided; otherwise notify

@@ -1,0 +1,20 @@
+<!-- claude.ai/login email step, captured 2026-11-28 from the live page (class attributes and SVGs stripped). -->
+<div><button type="button">Continue with Google</button><span>Last used</span></div>
+<div><button type="button">Continue with Apple</button></div>
+<div>OR</div>
+<form method="dialog" action="" novalidate="" data-form="email">
+<cds-field validateon="submit" hydrated="" data-cds="Field">
+<div data-last-method="magic_link"><cds-text-input size="lg" fullwidth="" type="email" autocomplete="email" dir="ltr" placeholder="Enter your email" required="" hydrated="" data-aria-label="Email" data-cds="TextInput" data-cds-plain=""><input id="email" data-testid="email" type="email" autocomplete="email" dir="ltr" aria-label="Email" placeholder="Enter your email" required=""></cds-text-input><span>Last used</span></div>
+<cds-field-error match="valuemissing" aria-hidden="true" id="email-valuemissing"><cds-icon data-cds-text="" hydrated="" data-cds="Icon" aria-hidden="true" name="WarningCircle" size="sm" data-cds-icon-glyph=""></cds-icon><span data-cds-text="">Email address is required</span></cds-field-error>
+<cds-field-error match="typemismatch" aria-hidden="true" id="email-typemismatch"><cds-icon data-cds-text="" hydrated="" data-cds="Icon" aria-hidden="true" name="WarningCircle" size="sm" data-cds-icon-glyph=""></cds-icon><span data-cds-text="">Invalid email address. Double-check the email entered and try again.</span></cds-field-error>
+</cds-field>
+<span role="alert" data-sso-unavailable="" hidden=""><span id="sso-unavailable-error"></span></span>
+<div role="alert" id="email-offline" data-offline="email-offline" hidden="">You appear to be offline. Your sign-in will continue when your connection returns.</div>
+<div>
+<cds-button variant="primary" size="lg" fullwidth="" id="continue" data-submit="email" disabledreason="" disabledreasonside="bottom" type="submit" hydrated="" data-aria-describedby="si-legal-line" data-cds-reason="" data-cds-disabled-reason-wrapper="" tabindex="-1"><button type="submit" data-testid="continue" aria-describedby="si-legal-line" data-cds="Button" data-variant="primary" data-size="lg"><span aria-hidden="true" data-cds-button-squish=""><span data-cds-part="paint"></span></span><span data-cds-button-label=""><span data-submit-label="email">Continue with email</span><span data-submit-label="sso" hidden="">Continue with SSO</span></span></button><span hidden="" data-cds-disabled-reason="" id="cds-button-1-reason"></span></cds-button>
+<div data-sso-secondary="" hidden=""><cds-button variant="secondary" size="lg" fullwidth="" data-method="sso" type="button" hydrated="" data-aria-describedby="si-legal-line"><button type="button" data-action="sso" aria-describedby="si-legal-line" data-cds="Button" data-variant="secondary" data-size="lg"><span aria-hidden="true" data-cds-button-squish=""><span data-cds-part="paint"></span></span><span data-cds-button-label="">Continue with SSO</span></button></cds-button></div>
+<div data-providers="" hidden=""><p id="si-providers-heading">Choose your identity provider</p><div role="group" aria-labelledby="si-providers-heading" data-providers-list=""></div></div>
+</div>
+<p role="status" data-status="sso_in_browser"></p>
+<div role="alert" data-slot="email" hidden=""></div>
+</form>

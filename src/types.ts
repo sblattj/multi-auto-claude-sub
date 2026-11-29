@@ -96,6 +96,7 @@ export type LoginAgentStage =
   | "otp-wait"
   | "password-required"
   | "timeout"
+  | "stuck" // we filled a field and submitted, but the page never moved on
   | "no-chrome"
   | "callback-captured"
   | "error";
@@ -115,6 +116,8 @@ export interface LoginAgentOptions {
   /** once the page asks for an emailed one-time code, wait at least this long from then */
   otpTimeoutMs?: number;
   pollMs?: number;
+  /** give up (stage "stuck") once a filled field is still showing this long after its submit */
+  stallMs?: number;
   /** account email for the login form */
   email: string;
   /** ONLY set when the user opted into storing it (OS keychain); never persist in vault files */
