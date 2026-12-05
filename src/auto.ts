@@ -11,7 +11,7 @@
  */
 import { appendFile, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { ActiveState, Vault } from "./types.js";
+import type { AccountRecord, ActiveState, Vault } from "./types.js";
 import type { FetchImpl } from "./oauth/client.js";
 import { OAuthClient } from "./oauth/client.js";
 import type { TokenRefresher } from "./oauth/health.js";
@@ -24,7 +24,7 @@ import { pickBest, rankAccounts, type Ranked } from "./usage/rank.js";
 import { describeRank } from "./usage/format.js";
 import { describeError } from "./util/net.js";
 
-export type AutoTrigger = "auto" | "limit";
+export type AutoTrigger = "auto" | "limit" | "watch";
 
 export interface AutoOptions {
   trigger: AutoTrigger;
@@ -40,9 +40,12 @@ export interface AutoOptions {
   /** tests */
   swapImpl?: typeof realSwap;
   detectSessions?: () => Promise<string[]>;
+  /** last say before the target is refreshed and installed: return a reason
+   *  to defer (nothing changes, action "deferred"), or null to go ahead */
+  gate?: (move: { from: string | null; to: string; recs: AccountRecord[] }) => Promise<string | null>;
 }
 
-export type AutoAction = "kept" | "swapped" | "skipped";
+export type AutoAction = "kept" | "swapped" | "skipped" | "deferred";
 
 export interface AutoResult {
   action: AutoAction;
@@ -136,6 +139,11 @@ async function decideAndSwap(
     const best = pickBest(ranked, from);
     if (!best) return { action: "skipped", from, reason: `no usage data (${errorsOf(usages)})` };
     if (best.name === from) return { action: "kept", from, reason: `${from} is best (${describeRank(best, t)})` };
+
+    if (opts.gate) {
+      const why = await opts.gate({ from, to: best.name, recs });
+      if (why !== null) return { action: "deferred", from, to: best.name, reason: `${best.name} is best (${describeRank(best, t)}) but ${why}` };
+    }
 
     // the target must hold a working token before it is installed: L1 only
     const r = await refreshAccount(vault, active, best.name, opts.client ?? new OAuthClient(opts.fetchImpl), {

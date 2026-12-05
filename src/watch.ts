@@ -1,0 +1,421 @@
+/**
+ * `macsub watch`: a background watcher (a launchd agent on macOS) that checks
+ * usage on an interval and moves the login to the best account, without
+ * stalling Claude Code sessions that are already running.
+ *
+ * Why the live-session gate exists: Claude Code records the account each
+ * session started as. Running sessions re-read the stored login when it
+ * changes, and a session whose login no longer matches its starting account
+ * stops at its next request with "This session belongs to another account"
+ * until someone picks Exit / Copy to <account> and continue. Picking
+ * "Continue, and don't ask again" there stores that one from>to move under
+ * `approvedAccountMoves` in Claude Code's global config, and later moves of
+ * that pair no longer ask. macsub only ever READS that key.
+ *
+ * Policies for a swap while sessions are live:
+ *   approved (default): swap only if every other vaulted account's move to the
+ *            target is already approved; otherwise defer and log
+ *   defer:   never swap while a session is live
+ *   always:  swap anyway (running sessions will ask)
+ * The on-limit hook is separate and unchanged.
+ */
+import { execFile } from "node:child_process";
+import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import type { AccountRecord, ActiveState, OauthAccount, Vault } from "./types.js";
+import { autoBest, type AutoOptions, type AutoResult } from "./auto.js";
+import { pathsFor } from "./paths.js";
+import { readVaultConfig, updateVaultConfig } from "./vault/store.js";
+
+export type LivePolicy = "approved" | "defer" | "always";
+export const LIVE_POLICIES: readonly LivePolicy[] = ["approved", "defer", "always"];
+export const DEFAULT_LIVE_POLICY: LivePolicy = "approved";
+export const DEFAULT_WATCH_EVERY_MS = 10 * 60_000;
+export const MIN_WATCH_EVERY_MS = 2 * 60_000;
+/** after a watcher swap, no other watcher swap for this long */
+export const DEFAULT_MIN_DWELL_MS = 30 * 60_000;
+/** usage read cap per tick */
+export const WATCH_TIMEOUT_MS = 8_000;
+export const WATCH_LABEL = "io.github.sblattj.macsub.watch";
+
+export interface WatchConfig {
+  enabled?: boolean;
+  everyMs?: number;
+  live?: LivePolicy;
+  minDwellMs?: number;
+  /** epoch ms of the watcher's last swap (dwell bound) */
+  lastSwapAt?: number;
+}
+
+export async function readWatchConfig(env: NodeJS.ProcessEnv = process.env): Promise<WatchConfig> {
+  const cfg = await readVaultConfig(pathsFor(env).macsubHome);
+  const w = cfg.watch;
+  return typeof w === "object" && w !== null && !Array.isArray(w) ? (w as WatchConfig) : {};
+}
+
+export async function updateWatchConfig(patch: WatchConfig, env: NodeJS.ProcessEnv = process.env): Promise<WatchConfig> {
+  const home = pathsFor(env).macsubHome;
+  const next = { ...(await readWatchConfig(env)), ...patch };
+  await updateVaultConfig({ watch: next }, home);
+  return next;
+}
+
+// ---------------------------------------------------------------- live sessions
+
+function isPidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException)?.code === "EPERM";
+  }
+}
+
+export interface LiveScan {
+  pids: number[];
+  /** set when the scan failed: callers must treat sessions as live */
+  error?: string;
+}
+
+/** Live Claude Code sessions: <configDir>/sessions/<pid>.json with a live pid. */
+export async function scanLiveSessions(
+  env: NodeJS.ProcessEnv = process.env,
+  alive: (pid: number) => boolean = isPidAlive,
+): Promise<LiveScan> {
+  const dir = pathsFor(env).sessionsDir;
+  let files: string[];
+  try {
+    files = await readdir(dir);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException)?.code === "ENOENT") return { pids: [] };
+    return { pids: [], error: `can't read ${dir}: ${e instanceof Error ? e.message : String(e)}` };
+  }
+  const pids: number[] = [];
+  for (const f of files) {
+    const m = /^(\d+)\.json$/.exec(f);
+    const pid = m ? Number(m[1]) : NaN;
+    if (Number.isInteger(pid) && pid > 0 && alive(pid)) pids.push(pid);
+  }
+  return { pids: pids.sort((a, b) => a - b) };
+}
+
+// ------------------------------------------------------- approved account moves
+
+/** Claude Code's key for one login: `login:<accountUuid>:<organizationUuid>` */
+export function loginKey(a: Pick<OauthAccount, "accountUuid" | "organizationUuid">): string {
+  return `login:${a.accountUuid}:${a.organizationUuid ?? ""}`.toLowerCase();
+}
+
+export function moveKey(from: OauthAccount, to: OauthAccount): string {
+  return `${loginKey(from)}>${loginKey(to)}`;
+}
+
+/** The `approvedAccountMoves` keys set to true in Claude Code's global config
+ *  (lowercased). Read only; a missing or unreadable file means none. */
+export async function readApprovedMoves(env: NodeJS.ProcessEnv = process.env): Promise<Set<string>> {
+  try {
+    const obj: unknown = JSON.parse(await readFile(pathsFor(env).claudeJson, "utf8"));
+    const moves = (obj as { approvedAccountMoves?: unknown })?.approvedAccountMoves;
+    if (typeof moves !== "object" || moves === null) return new Set();
+    return new Set(
+      Object.entries(moves as Record<string, unknown>)
+        .filter(([, v]) => v === true)
+        .map(([k]) => k.toLowerCase()),
+    );
+  } catch {
+    return new Set();
+  }
+}
+
+/** Vaulted accounts whose sessions would still ask after a move to `to`. */
+export function unapprovedMoves(recs: AccountRecord[], to: string, approved: Set<string>): string[] {
+  const target = recs.find((r) => r.name === to);
+  if (!target) return recs.map((r) => r.name);
+  return recs
+    .filter((r) => r.name !== to && !approved.has(moveKey(r.oauthAccount, target.oauthAccount)))
+    .map((r) => r.name);
+}
+
+// ------------------------------------------------------------------------ gate
+
+export interface GateInput {
+  policy: LivePolicy;
+  live: LiveScan;
+  recs: AccountRecord[];
+  to: string;
+  approved: Set<string>;
+  now: number;
+  lastSwapAt?: number;
+  minDwellMs: number;
+}
+
+/** null = go ahead; otherwise why the watcher waits. */
+export function watchGate(g: GateInput): string | null {
+  if (g.lastSwapAt !== undefined && g.now - g.lastSwapAt < g.minDwellMs) {
+    const mins = Math.ceil((g.minDwellMs - (g.now - g.lastSwapAt)) / 60_000);
+    return `the watcher swapped ${Math.round((g.now - g.lastSwapAt) / 60_000)}m ago; next swap allowed in ${mins}m`;
+  }
+  if (g.live.error) return `waiting: can't tell whether Claude Code sessions are running (${g.live.error})`;
+  const n = g.live.pids.length;
+  if (n === 0 || g.policy === "always") return null;
+  const sessions = `${n} Claude Code session${n === 1 ? " is" : "s are"} running`;
+  if (g.policy === "defer") return `waiting: ${sessions} (live policy defer)`;
+  const missing = unapprovedMoves(g.recs, g.to, g.approved);
+  if (missing.length === 0) return null;
+  return (
+    `waiting: ${sessions} and moving them to ${g.to} isn't approved for ${missing.join(", ")} ` +
+    `(pick "Continue, and don't ask again" in Claude Code once per pair, or: macsub watch start --live always)`
+  );
+}
+
+/** The live-session part of the gate alone (no dwell), for `best --auto`:
+ *  scans sessions and approvals now and applies `policy`. */
+export async function sessionGate(
+  env: NodeJS.ProcessEnv,
+  policy: LivePolicy,
+  move: { to: string; recs: AccountRecord[] },
+  alive?: (pid: number) => boolean,
+): Promise<string | null> {
+  return watchGate({
+    policy,
+    live: await scanLiveSessions(env, alive),
+    recs: move.recs,
+    to: move.to,
+    approved: await readApprovedMoves(env),
+    now: 0,
+    minDwellMs: 0,
+  });
+}
+
+// ------------------------------------------------------------------------ tick
+
+export interface TickOptions {
+  env?: NodeJS.ProcessEnv;
+  now?: () => number;
+  /** decide and log, never swap */
+  dryRun?: boolean;
+  /** tests */
+  auto?: Partial<AutoOptions>;
+  alive?: (pid: number) => boolean;
+}
+
+/** One watcher run (what launchd starts every interval). Never throws. */
+export async function watchTick(vault: Vault, active: ActiveState, opts: TickOptions = {}): Promise<AutoResult> {
+  const env = opts.env ?? process.env;
+  const now = opts.now ?? Date.now;
+  const off = offReason(env, await readWatchConfig(env).catch((): WatchConfig => ({ enabled: false })));
+  if (off) {
+    return { action: "skipped", from: null, reason: off };
+  }
+  const cfg = await readWatchConfig(env);
+  const policy = cfg.live ?? DEFAULT_LIVE_POLICY;
+  const r = await autoBest(vault, active, {
+    trigger: "watch",
+    timeoutMs: WATCH_TIMEOUT_MS,
+    env,
+    now,
+    ...opts.auto,
+    gate: async ({ to, recs }) => {
+      const why = watchGate({
+        policy,
+        live: await scanLiveSessions(env, opts.alive),
+        recs,
+        to,
+        approved: await readApprovedMoves(env),
+        now: now(),
+        ...(cfg.lastSwapAt !== undefined ? { lastSwapAt: cfg.lastSwapAt } : {}),
+        minDwellMs: cfg.minDwellMs ?? DEFAULT_MIN_DWELL_MS,
+      });
+      if (why !== null) return why;
+      return opts.dryRun ? "dry run" : null;
+    },
+  });
+  if (r.action === "swapped") await updateWatchConfig({ lastSwapAt: now() }, env).catch(() => {});
+  return r;
+}
+
+/** Off switches: MACSUB_WATCH=off in the environment, or `macsub watch stop`. */
+export function offReason(env: NodeJS.ProcessEnv, cfg: WatchConfig): string | null {
+  if ((env.MACSUB_WATCH ?? "").toLowerCase() === "off") return "watch is off (MACSUB_WATCH=off)";
+  if (cfg.enabled !== true) return "watch is off (run: macsub watch start)";
+  return null;
+}
+
+// --------------------------------------------------------------------- launchd
+
+export interface Launchctl {
+  (args: string[]): Promise<{ code: number; stdout: string; stderr: string }>;
+}
+
+const execFileP = promisify(execFile);
+export const realLaunchctl: Launchctl = async (args) => {
+  try {
+    const { stdout, stderr } = await execFileP("launchctl", args);
+    return { code: 0, stdout, stderr };
+  } catch (e) {
+    const err = e as { code?: number; stdout?: string; stderr?: string };
+    return { code: typeof err.code === "number" ? err.code : 1, stdout: err.stdout ?? "", stderr: err.stderr ?? String(e) };
+  }
+};
+
+export function launchAgentsDir(env: NodeJS.ProcessEnv): string {
+  return env.MACSUB_LAUNCH_AGENTS_DIR || join(env.HOME ?? "", "Library", "LaunchAgents");
+}
+
+export function plistPath(env: NodeJS.ProcessEnv): string {
+  return join(launchAgentsDir(env), `${WATCH_LABEL}.plist`);
+}
+
+function xml(s: string): string {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+/** Environment the agent runs with: HOME, PATH and macsub's own overrides. */
+function agentEnv(env: NodeJS.ProcessEnv): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const k of ["HOME", "PATH", "MACSUB_HOME", "CLAUDE_CONFIG_DIR", "MACSUB_WATCH"]) {
+    const v = env[k];
+    if (v) out[k] = v;
+  }
+  return out;
+}
+
+export function renderPlist(opts: { program: string[]; everyMs: number; env: NodeJS.ProcessEnv }): string {
+  const logFile = join(pathsFor(opts.env).macsubHome, "watch.out");
+  const args = opts.program.map((a) => `    <string>${xml(a)}</string>`).join("\n");
+  const envs = Object.entries(agentEnv(opts.env))
+    .map(([k, v]) => `    <key>${xml(k)}</key>\n    <string>${xml(v)}</string>`)
+    .join("\n");
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>${WATCH_LABEL}</string>
+  <key>ProgramArguments</key>
+  <array>
+${args}
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+${envs}
+  </dict>
+  <key>StartInterval</key>
+  <integer>${Math.round(opts.everyMs / 1000)}</integer>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>LowPriorityIO</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>${xml(logFile)}</string>
+  <key>StandardErrorPath</key>
+  <string>${xml(logFile)}</string>
+</dict>
+</plist>
+`;
+}
+
+export interface InstallOptions {
+  env?: NodeJS.ProcessEnv;
+  /** the command launchd runs, e.g. [node, /path/to/cli.js]; `watch run` is appended */
+  program: string[];
+  everyMs?: number;
+  live?: LivePolicy;
+  minDwellMs?: number;
+  launchctl?: Launchctl;
+  uid?: number;
+}
+
+export interface WatchStatus {
+  enabled: boolean;
+  installed: boolean;
+  loaded: boolean;
+  plist: string;
+  everyMs: number;
+  live: LivePolicy;
+  minDwellMs: number;
+  lastSwapAt?: number;
+  log: string;
+  envOff: boolean;
+}
+
+function domain(uid: number | undefined): string {
+  return `gui/${uid ?? process.getuid?.() ?? 501}`;
+}
+
+export async function watchStart(o: InstallOptions): Promise<{ plist: string; cfg: WatchConfig }> {
+  const env = o.env ?? process.env;
+  // flags not given keep what an earlier `watch start` set
+  const everyMs = Math.max(MIN_WATCH_EVERY_MS, o.everyMs ?? (await readWatchConfig(env)).everyMs ?? DEFAULT_WATCH_EVERY_MS);
+  const cfg = await updateWatchConfig(
+    {
+      enabled: true,
+      everyMs,
+      ...(o.live ? { live: o.live } : {}),
+      ...(o.minDwellMs !== undefined ? { minDwellMs: o.minDwellMs } : {}),
+    },
+    env,
+  );
+  const path = plistPath(env);
+  await mkdir(launchAgentsDir(env), { recursive: true });
+  await mkdir(pathsFor(env).macsubHome, { recursive: true });
+  await writeFile(path, renderPlist({ program: [...o.program, "watch", "run"], everyMs, env }), { mode: 0o644 });
+  const lc = o.launchctl ?? realLaunchctl;
+  await lc(["bootout", `${domain(o.uid)}/${WATCH_LABEL}`]); // not loaded yet is fine
+  const r = await lc(["bootstrap", domain(o.uid), path]);
+  if (r.code !== 0) throw new Error(`launchctl bootstrap failed (${r.code}): ${r.stderr.trim()}`);
+  return { plist: path, cfg };
+}
+
+export async function watchStop(o: { env?: NodeJS.ProcessEnv; launchctl?: Launchctl; uid?: number } = {}): Promise<{ removed: boolean }> {
+  const env = o.env ?? process.env;
+  await updateWatchConfig({ enabled: false }, env);
+  const lc = o.launchctl ?? realLaunchctl;
+  await lc(["bootout", `${domain(o.uid)}/${WATCH_LABEL}`]);
+  const path = plistPath(env);
+  try {
+    await rm(path);
+    return { removed: true };
+  } catch {
+    return { removed: false };
+  }
+}
+
+export async function watchStatus(o: { env?: NodeJS.ProcessEnv; launchctl?: Launchctl; uid?: number } = {}): Promise<WatchStatus> {
+  const env = o.env ?? process.env;
+  const cfg = await readWatchConfig(env);
+  const path = plistPath(env);
+  let installed = true;
+  try {
+    await readFile(path);
+  } catch {
+    installed = false;
+  }
+  const lc = o.launchctl ?? realLaunchctl;
+  const loaded = (await lc(["print", `${domain(o.uid)}/${WATCH_LABEL}`])).code === 0;
+  return {
+    enabled: cfg.enabled === true,
+    installed,
+    loaded,
+    plist: path,
+    everyMs: cfg.everyMs ?? DEFAULT_WATCH_EVERY_MS,
+    live: cfg.live ?? DEFAULT_LIVE_POLICY,
+    minDwellMs: cfg.minDwellMs ?? DEFAULT_MIN_DWELL_MS,
+    ...(cfg.lastSwapAt !== undefined ? { lastSwapAt: cfg.lastSwapAt } : {}),
+    log: join(pathsFor(env).macsubHome, "auto.log"),
+    envOff: (env.MACSUB_WATCH ?? "").toLowerCase() === "off",
+  };
+}
+
+/** Last `n` lines of auto.log written by the watcher. */
+export async function watchLogTail(env: NodeJS.ProcessEnv, n: number): Promise<string[]> {
+  try {
+    const text = await readFile(join(pathsFor(env).macsubHome, "auto.log"), "utf8");
+    return text.split("\n").filter((l) => / watch /.test(l)).slice(-n);
+  } catch {
+    return [];
+  }
+}

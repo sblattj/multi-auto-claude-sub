@@ -28,7 +28,8 @@ Claude Code's own state, which we snapshot/restore:
 
 ```
 $MACSUB_HOME (default ~/.macsub)/
-  config.json                 {"activeAccount": "work" | null, "swapMode"?: "toggle" | "best"}; writes merge keys
+  config.json                 {"activeAccount": "work" | null, "swapMode"?: "toggle" | "best",
+                               "watch"?: {enabled, everyMs, live, minDwellMs, lastSwapAt}}; writes merge keys
   accounts/<slug>.json        AccountRecord (see src/types.ts), mode 0600
   usage.json                  last usage snapshot per account (no secrets), mode 0600
 ```
@@ -215,6 +216,7 @@ macsub current                      # active account + live oauthAccount email
 macsub swap [name] [--best|--toggle]  # alias: use. No name: swapMode (default toggle). --best / `macsub best`: §11 pick, then §4 + §5
 macsub mode [toggle|best]           # show/set config.json swapMode
 macsub best --auto [--max-age 5m] [--timeout 4s]  # §12: unattended best swap; exit 0 always, one stderr line only on a swap
+macsub watch start|stop|status|run  # §13: background watcher (launchd agent) with the live-session gate
 macsub on-limit                     # §12: StopFailure hook; stdin JSON, acts on error rate_limit (or no payload), notifies
 macsub statusline                   # §12: cache-only segment; spawns a throttled background refresh
 macsub usage --refresh-cache        # §12: silent cache refresh (no token refreshes); the status line's refresher
@@ -275,18 +277,26 @@ email matches and it is fresh (running sessions rotate it), else the vault copy,
 else (only when refreshing is allowed) `refreshAccount` (L1, never a browser).
 Failed live reads fall back to `usage.json`, marked cached.
 
-Ranking (`src/usage/rank.ts`): windows whose reset passed count as empty. Tier
-`blocked` if the weekly or 5h window is at ≥100% (sorted by when it frees up);
-`unknown` without data; `low` under 5% weekly left; else `ready`. Score = weekly %
-left ÷ hours to the weekly reset (168 when the week has not started, minimum 1
-hour), times min(1, 5h % left ÷ 25) unless the 5h window resets within 30 min.
-Order: ready, low, unknown, blocked; score descending. The current account is
-kept when it shares the top tier and its score × 1.15 ≥ the top score.
+Ranking (`src/usage/rank.ts`), earliest deadline first: windows whose reset
+passed count as empty. Tier `blocked` if the weekly or 5h window is at ≥100%
+(sorted by when it frees up); `unknown` without data; `low` under 5% weekly left;
+else `ready`. Deadline = the weekly reset (now + 7d when the week has not
+started). Tired = 5h window under 25% left and not resetting within 30 min. Order:
+tier (ready, low, unknown, blocked), then rested before tired, then deadline
+ascending, then weekly % left descending, then name. Sticky: the current account
+is kept when it shares the top account's tier and tired flag and either its
+deadline is at most 6h later than the top's, or it is ready and the top has under
+10% of its week left.
+
+Why not % left ÷ hours (the rule up to 0.1.16): A 84% used resetting in 75.5h vs B
+0% used resetting in 165.5h scored A 0.21, B 0.60 and picked B, so A's 16% expired
+unused. Earliest deadline picks A; B's week is still there after A resets.
 
 ## 12. Automation (`best --auto`, `on-limit`, `statusline`)
 
-`autoBest` (`src/auto.ts`), shared by `best --auto` (trigger `auto`) and
-`on-limit` (trigger `limit`, 8s read timeout):
+`autoBest` (`src/auto.ts`), shared by `best --auto` (trigger `auto`),
+`on-limit` (trigger `limit`, 8s read timeout) and `watch run` (trigger `watch`,
+8s read timeout, §13):
 
 1. Fewer than two vaulted accounts: skipped.
 2. Try-once lock `~/.macsub/auto.lock` (stale after 120s). Held: skipped as busy
@@ -297,6 +307,9 @@ kept when it shares the top tier and its score × 1.15 ≥ the top score.
 4. Live read: `collectUsage` with `refresh: false` (no token refreshes), abandoned
    after the timeout. Timeout, no data: skipped.
 5. Best is current: kept.
+5a. `gate` (watch, and `best --auto` with the §13 live-session check only, no
+   dwell; policy `--live`, else watch config, else approved): a reason →
+   `deferred`, nothing refreshed or swapped. `on-limit` has no gate.
 6. `refreshAccount` (L1) on the target; anything but fresh/refreshed: skipped with
    `run: macsub login <name>`. Never L2/L3.
 7. §4 swap. Failure: skipped.
@@ -304,7 +317,7 @@ kept when it shares the top tier and its score × 1.15 ≥ the top score.
 Only reads are abandoned on timeout. The target refresh and the swap always run
 to completion (a refresh cut short after rotation leaves a dead refresh token;
 the keychain write is delete-then-add). Every decision appends
-`<ISO> <trigger> <kept|swapped|skipped> <from>[-><to>] <reason>` to
+`<ISO> <trigger> <kept|swapped|skipped|deferred> <from>[-><to>] <reason>` to
 `~/.macsub/auto.log` (trimmed to its newer half past 256 KB). Errors become
 skipped; neither command exits non-zero.
 
@@ -320,3 +333,49 @@ another account from the cache, `(<age> old)` past 30 min. When any snapshot is
 missing or older than 10 min, it spawns `usage --refresh-cache` detached, gated
 by the mtime of `~/.macsub/.usage-refresh` (created `wx`, so concurrent status
 lines start one refresher per 10 min; the usage endpoint rate-limits).
+
+## 13. Background watcher (`watch`)
+
+Live sessions (Claude Code 2.1.x, read from the bundled CLI): each session keeps
+the account it started as. A credential change (keychain item version, or
+`.credentials.json` mtime) is picked up by every running session; when the login
+no longer matches the session's owner, the next request is held behind "This
+session belongs to another account" (Exit / Copy to <account> and continue /
+Continue, and don't ask again). The bypass is `approvedAccountMoves[key] === true`
+in the global config (`~/.claude.json`), key
+`login:<accountUuid>:<organizationUuid>>login:<accountUuid>:<organizationUuid>`
+(from > to), written by "don't ask again". macsub only reads it, lowercased.
+So a swap can't be "new sessions only": every swap reaches running sessions.
+
+`src/watch.ts`:
+
+- State: `config.json` `watch` `{enabled, everyMs (default 10m, min 2m), live
+  (approved | defer | always, default approved), minDwellMs (default 30m),
+  lastSwapAt}`.
+- `watch start`: writes `~/Library/LaunchAgents/io.github.sblattj.macsub.watch.plist`
+  (`$MACSUB_LAUNCH_AGENTS_DIR` overrides the folder): ProgramArguments `[node,
+  realpath(cli.js), watch, run]`, StartInterval, RunAtLoad, ProcessType
+  Background, stdout and stderr to `$MACSUB_HOME/watch.out`, environment HOME,
+  PATH, MACSUB_HOME, CLAUDE_CONFIG_DIR, MACSUB_WATCH only. Flags not given keep
+  their earlier values. Then `launchctl bootout` (ignored) and
+  `bootstrap gui/<uid>`; a bootstrap failure is an error. `--dry-run` prints the
+  plist and changes nothing. macOS only.
+- `watch stop`: `enabled: false`, bootout, delete the plist.
+- `watch status`: config, plist present, `launchctl print` loaded, last 10 watch
+  lines of auto.log.
+- `watch run` (one tick): off when `MACSUB_WATCH=off` or `enabled !== true`
+  (skipped). Else `autoBest` with this gate, checked only when the pick differs
+  from the current account:
+  1. `now - lastSwapAt < minDwellMs`: wait.
+  2. Scan `<configDir>/sessions/<pid>.json` for live pids (`kill(pid, 0)`, EPERM
+     counts as alive). A missing folder is no sessions; any other read error:
+     wait (fail closed).
+  3. No live session, or `always`: go. `defer`: wait. `approved`: go only if every
+     other vaulted account's move to the target is approved.
+  4. `--dry-run`: wait with reason "dry run".
+  A swap records `lastSwapAt`. A wait logs `deferred`. launchd never starts a
+  second copy while one runs; `auto.lock` covers overlap with on-limit.
+
+Worked gate example: sessions running, vault A, B, C, pick A, policy approved,
+approved moves `{B>A}`: waits ("isn't approved for C"). After C>A is approved
+in Claude Code too, the next tick swaps.

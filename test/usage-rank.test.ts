@@ -29,7 +29,41 @@ test("use it or lose it: half a week left that resets tomorrow beats a fresh wee
 test("an unstarted week counts as a full week away", () => {
   const r = rankOne(acct("A", w(0, null)), NOW);
   assert.equal(r.tier, "ready");
-  assert.ok(Math.abs(r.score - 100 / 168) < 1e-9);
+  assert.equal(r.deadline, NOW + 7 * DAY);
+});
+
+// issue #13: now Sat 9:30 AM. A 84% used resets Tue 1 PM (75.5h); B fresh resets next Sat 7 AM (165.5h).
+// The old "% left per hour" score picked B (100/165.5 = 0.60 vs 16/75.5 = 0.21) and A's 16% expired unused.
+test("issue #13: the account whose week resets sooner is used first while it has room", () => {
+  const ranked = rankAccounts([acct("A", w(84, 75.5 * HOUR)), acct("B", w(0, 165.5 * HOUR))], NOW);
+  assert.deepEqual(ranked.map((r) => r.name), ["A", "B"]);
+  assert.equal(pickBest(ranked, "A")!.name, "A");
+  assert.equal(pickBest(ranked, "B")!.name, "A");
+  assert.equal(pickBest(ranked, null)!.name, "A");
+});
+
+test("issue #13: once the sooner account runs low, the later one takes over", () => {
+  const ranked = rankAccounts([acct("A", w(97, 70 * HOUR)), acct("B", w(0, 165.5 * HOUR))], NOW);
+  assert.equal(pickBest(ranked, "A")!.name, "B");
+});
+
+test("an account whose week has not started is used last, so its clock starts late", () => {
+  assert.deepEqual(names([acct("A", w(0, null)), acct("B", w(70, 6 * DAY))]), ["B", "A"]);
+});
+
+test("pickBest stays put when the other week resets less than 6h sooner", () => {
+  const ranked = rankAccounts([acct("A", w(50, 2 * DAY)), acct("B", w(20, 2 * DAY + 4 * HOUR))], NOW);
+  assert.equal(ranked[0]!.name, "A");
+  assert.equal(pickBest(ranked, "B")!.name, "B");
+  const far = rankAccounts([acct("A", w(50, 2 * DAY)), acct("B", w(20, 2 * DAY + 7 * HOUR))], NOW);
+  assert.equal(pickBest(far, "B")!.name, "A");
+});
+
+test("pickBest does not leave a usable account for a sliver under 10% left", () => {
+  const ranked = rankAccounts([acct("A", w(92, DAY)), acct("B", w(50, 5 * DAY))], NOW);
+  assert.equal(ranked[0]!.name, "A");
+  assert.equal(pickBest(ranked, "B")!.name, "B");
+  assert.equal(pickBest(ranked, null)!.name, "A");
 });
 
 test("accounts at a limit are skipped; with all blocked, soonest free comes first", () => {

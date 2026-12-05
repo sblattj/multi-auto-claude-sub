@@ -15,7 +15,8 @@ macsub swap work           # switch Claude Code accounts; auto-heals expired tok
 macsub swap                # two accounts vaulted? bare swap toggles to the other one
 macsub ls                  # every account: token expiry plus 5h and weekly usage
 macsub usage               # usage bars for every account, and which one to use now
-macsub best                # swap to the account whose weekly allowance expires soonest
+macsub best                # swap to the usable account whose week resets soonest
+macsub watch start         # keep moving to the best account in the background
 ```
 
 `macsub` is for people juggling **multiple Claude accounts** — a personal Pro and a
@@ -90,6 +91,9 @@ macsub swap [name] [--best | --toggle]         (alias: use; `macsub best` = swap
 macsub mode [toggle|best]                      what a bare `macsub swap` does (default toggle)
 macsub best --auto [--max-age 5m] [--timeout 4s]  unattended best swap (for a `claude` launcher)
 macsub on-limit                                Claude Code StopFailure hook: swap to the best account, notify
+macsub watch start [--every 10m] [--live approved|defer|always] [--min-dwell 30m] [--dry-run]
+                                               background watcher (launchd agent): move to the best account
+macsub watch stop | status [--lines 10] | run [--dry-run]
 macsub statusline                              status-line segment: every account's 5h/7d from the cache
 macsub refresh [name]
 macsub login <name> [--store-password] [--timeout 10m] [--force-browser] [--no-install]  force the re-login ladder
@@ -162,32 +166,50 @@ extra-usage spend) and marks the best one to use right now. `macsub ls` shows th
 same 5h and weekly percentages; readings marked `*` come from the last cached
 snapshot (`~/.macsub/usage.json`) because the account's access token had expired.
 
-Weekly allowance is use-it-or-lose-it, so **best** is the account whose unused
-allowance expires fastest: weekly % left ÷ hours until the weekly reset.
+Weekly allowance is use-it-or-lose-it, so **best** is the usable account whose
+week resets **soonest**: spend the allowance that expires first, and the other
+accounts keep theirs for later. Usable means not at a limit, at least 5% of the
+week left, and a 5-hour window that isn't nearly spent (under 25% left, unless it
+resets within 30 minutes). A week that hasn't started yet counts as 7 days away.
 
-| account | weekly used | resets in | left ÷ hours | pick |
-|---|---|---|---|---|
-| A | 90% | 7 days | 10 ÷ 168 ≈ 0.06 | |
-| B | 10% | 1 day | 90 ÷ 24 = 3.75 | **B** |
+Worked example (two real readings):
 
-Accounts at a limit are skipped (if all are, the one that frees up first wins), a
-5-hour window with under 25% left counts against an account unless it resets
-within 30 minutes, an account with under 5% of its week left only wins when
-nothing else is usable, and near ties keep the current account so you don't
-restart sessions for nothing. `macsub best` swaps to the pick; `macsub mode best`
-makes a bare `macsub swap` do the same.
+| account | weekly used | resets in | pick |
+|---|---|---|---|
+| A | 84% | 3d 3h | **A**: its 16% is gone in 3 days if unused |
+| B | 0% | 6d 21h | later: B's full week is still there after A resets |
+
+Before 0.2.0 macsub divided % left by hours to reset (A 16 ÷ 75.5 ≈ 0.21, B 100 ÷
+165.5 ≈ 0.60) and picked B, which left A's 16% to expire unused. Using A first
+spends both: A's 16% now, then B's full week.
+
+Accounts at a limit are skipped (if all are, the one that frees up first wins), an
+account with under 5% of its week left only wins when nothing else is usable, a
+tired 5-hour window sorts after the rested ones, and the current account is kept
+unless the other one's week resets more than 6 hours sooner (and the current one
+isn't down to a sliver under 10%), so near ties don't swap for nothing. `macsub
+best` swaps to the pick; `macsub mode best` makes a bare `macsub swap` do the same.
 
 ## Staying on the best account automatically
 
-A swap changes the login for sessions started afterwards; sessions already
-running keep the account they started with. So the useful moments to re-pick are
-right before a new session starts and right after a session hits a limit.
+**What a swap does to running sessions** (Claude Code 2.1.x, read from its code).
+Claude Code remembers the account each session started as and re-reads the stored login when it changes. After a swap, a
+running session stops at its next request on "This session belongs to another
+account" and waits for you to pick Exit, Copy to the new account and continue, or
+Continue, and don't ask again. That last choice stores the move (from account >
+to account) under `approvedAccountMoves` in Claude Code's config, and that pair
+doesn't ask again. So a swap is safe when no other session is running, or when
+every move it makes was approved that way. Both `best --auto` and the watcher
+below check this before swapping (`--live`); `on-limit` swaps regardless, since
+the session that hit the limit has stopped anyway. `--live approved` relies on
+Claude Code keeping this behavior.
 
 **Before each new session.** `macsub best --auto` is built for a launcher: it
 never opens a browser or prompts, keeps the current account without a request
 when the cached usage (at most `--max-age` old, default 5m) still ranks it best,
-gives up after `--timeout` (default 4s) instead of delaying the launch, and
-always exits 0. It prints one line only when it swaps. A zsh/bash wrapper:
+gives up after `--timeout` (default 4s) instead of delaying the launch, keeps the
+current account while other sessions are running unless the move is approved
+(`--live`, default: the watcher's setting, else `approved`), and always exits 0. It prints one line only when it swaps. A zsh/bash wrapper:
 
 ```sh
 # >>> macsub auto-best >>>
@@ -235,6 +257,37 @@ output to your status line script, or use it as the whole status line:
 ```json
 { "statusLine": { "type": "command", "command": "macsub statusline" } }
 ```
+
+**In the background: `macsub watch`.** `macsub watch start` installs a launchd
+agent (`~/Library/LaunchAgents/io.github.sblattj.macsub.watch.plist`) that runs
+`macsub watch run` every 10 minutes (`--every`, at least 2m) and moves to the best
+account without waiting for a limit. While Claude Code sessions are running
+(`~/.claude/sessions/<pid>.json` with a live pid) it follows `--live`:
+
+| `--live` | sessions running | what the watcher does |
+|---|---|---|
+| `approved` (default) | yes | swaps only when every other account's move to the pick was already approved with "Continue, and don't ask again"; otherwise waits |
+| `defer` | yes | waits until no session is running |
+| `always` | yes | swaps; running sessions ask |
+| any | no | swaps |
+
+It also waits if it can't read the sessions folder, and after a swap it makes no
+other swap for 30 minutes (`--min-dwell`). Each run reads usage for at most 8s,
+never opens a browser, and only refreshes the target's token (never a login).
+
+```sh
+macsub watch start --dry-run   # print the agent it would install, change nothing
+macsub watch start             # on; run it again to change --every / --live / --min-dwell
+macsub watch status            # on/off, settings, the last decisions
+tail -f ~/.macsub/auto.log     # every decision: "... watch deferred B->A A is best (...) but waiting: ..."
+macsub watch stop              # off: unloads and removes the agent
+```
+
+`MACSUB_WATCH=off` set when you run `macsub watch start` is copied into the agent
+and skips every run. The agent
+runs the `node` and `cli.js` it was started with, so after moving macsub to a
+new Node install run `macsub watch start` again. The on-limit hook is separate
+and unchanged.
 
 Every automatic decision is logged to `~/.macsub/auto.log`.
 

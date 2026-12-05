@@ -5,7 +5,7 @@ import { createInterface } from "node:readline/promises";
 import { Writable } from "node:stream";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import type { AccountRecord, ActiveState, Vault } from "./types.js";
 import { pathsFor } from "./paths.js";
@@ -30,6 +30,11 @@ import { autoBest, DEFAULT_AUTO_TIMEOUT_MS, type AutoResult } from "./auto.js";
 import { needsRefresh, renderStatusline, spawnBackgroundRefresh } from "./usage/statusline.js";
 import { parseDuration, resolveLoginTimeoutMs } from "./util/duration.js";
 import { packageVersion } from "./version.js";
+import type { LivePolicy as LivePolicyName } from "./watch.js";
+
+function fmtMinutes(ms: number): string {
+  return ms % 3_600_000 === 0 ? `${ms / 3_600_000}h` : `${Math.round(ms / 60_000)}m`;
+}
 
 const execFileP = promisify(execFile);
 
@@ -47,11 +52,20 @@ Usage:
   macsub swap --toggle                           with exactly two accounts, switch to the other one
   macsub mode [toggle|best]                      show or set what a bare \`macsub swap\` does
                                                  (default toggle)
-  macsub best --auto [--max-age 5m] [--timeout 4s]
+  macsub best --auto [--max-age 5m] [--timeout 4s] [--live approved|defer|always]
                                                  unattended best swap for a \`claude\` launcher:
-                                                 silent unless it swaps, never opens a browser
+                                                 silent unless it swaps, never opens a browser;
+                                                 with other sessions running, follows --live
+                                                 (default: the watcher's setting, else approved)
   macsub on-limit                                Claude Code StopFailure hook (rate_limit):
                                                  swap to the best account and notify
+  macsub watch start [--every 10m] [--live approved|defer|always] [--min-dwell 30m] [--dry-run]
+                                                 start a background watcher (launchd agent) that moves
+                                                 to the best account without waiting for a limit
+  macsub watch stop                              stop it and remove the agent (the off switch;
+                                                 MACSUB_WATCH=off also skips every run)
+  macsub watch status [--lines 10]               is it on, its settings, its last decisions
+  macsub watch run [--dry-run]                   one check now (what the agent runs)
   macsub statusline                              status-line segment from cached usage (no network)
   macsub rm <name>                               remove an account from the vault
   macsub rename <old> <new>                      rename a vaulted account
@@ -70,10 +84,17 @@ Usage:
 
 Exit codes: 0 ok · 2 warnings only · 1 failure
 
-Best account: weekly allowance is use-it-or-lose-it, so the pick is the account whose
-unused allowance expires fastest (weekly % left ÷ hours until it resets). Accounts at a
-limit are skipped and a nearly spent 5-hour window counts against an account.
-E.g. A 90% used, resets in 7d vs B 10% used, resets in 1d → B.
+Best account: weekly allowance is use-it-or-lose-it, so the pick is the usable account
+whose week resets SOONEST: spend what expires first. Usable = not at a limit, at least 5%
+of the week left, 5-hour window not nearly spent. A week not started yet counts as 7d away.
+E.g. A 84% used, resets in 3d vs B 0% used, resets in 7d → A (its 16% would expire unused).
+It stays put unless the other week resets 6h+ sooner with 10%+ left.
+
+Watcher and running sessions: a swap makes running Claude Code sessions stop at their next
+request on "This session belongs to another account". So while any session runs, the
+watcher waits (--live defer), or swaps only once every account's move to the target was
+approved with "Continue, and don't ask again" in Claude Code (--live approved, the default),
+or swaps anyway (--live always). Log: ~/.macsub/auto.log
 
 Auto-login ladder: valid token → refresh token → saved claude.ai web session (headless)
 → CDP browser agent in a background tab (needs Chrome with --remote-debugging-port; see
@@ -466,6 +487,7 @@ async function main(): Promise<number> {
           toggle: { type: "boolean" },
           auto: { type: "boolean" },
           "max-age": { type: "string" },
+          live: { type: "string" },
           timeout: { type: "string" },
         },
         allowPositionals: true,
@@ -479,9 +501,16 @@ async function main(): Promise<number> {
           trigger: "auto",
           maxAgeMs: parseDuration(values["max-age"] ?? "5m"),
           timeoutMs: values.timeout !== undefined ? parseDuration(values.timeout) : DEFAULT_AUTO_TIMEOUT_MS,
+          // other sessions already running would stall on a swap: same policy as the watcher
+          gate: async ({ to, recs }) => {
+            const w = await import("./watch.js");
+            const live = values.live ?? (await w.readWatchConfig()).live ?? w.DEFAULT_LIVE_POLICY;
+            const policy = w.LIVE_POLICIES.includes(live as LivePolicyName) ? (live as LivePolicyName) : w.DEFAULT_LIVE_POLICY;
+            return w.sessionGate(process.env, policy, { to, recs });
+          },
         });
         if (r.action === "swapped") {
-          process.stderr.write(`macsub: switched ${r.from ?? "(none)"} → ${r.to}: ${r.reason}. Sessions already running keep their account.\n`);
+          process.stderr.write(`macsub: switched ${r.from ?? "(none)"} → ${r.to}: ${r.reason}. Running Claude Code sessions will ask whether to continue as ${r.to}.\n`);
         }
         return 0; // a launcher must never fail because of this
       }
@@ -631,6 +660,77 @@ async function main(): Promise<number> {
       }
       log.err(`login failed (${result.level})${result.detail ? `: ${result.detail}` : ""}`);
       return 1;
+    }
+
+    case "watch": {
+      const sub = rest[0];
+      const { values } = parseArgs({
+        args: rest.slice(1),
+        options: {
+          every: { type: "string" },
+          live: { type: "string" },
+          "min-dwell": { type: "string" },
+          "dry-run": { type: "boolean" },
+          lines: { type: "string" },
+        },
+      });
+      const w = await import("./watch.js");
+      const live = values.live;
+      if (live !== undefined && !w.LIVE_POLICIES.includes(live as LivePolicyName)) usage(`--live must be one of ${w.LIVE_POLICIES.join(", ")}`);
+      switch (sub) {
+        case "start": {
+          const program = [process.execPath, realpathSync(process.argv[1]!)];
+          const everyMs = values.every !== undefined ? parseDuration(values.every) : undefined;
+          const minDwellMs = values["min-dwell"] !== undefined ? parseDuration(values["min-dwell"]) : undefined;
+          if (values["dry-run"]) {
+            const env = process.env;
+            console.log(w.renderPlist({ program: [...program, "watch", "run"], everyMs: Math.max(w.MIN_WATCH_EVERY_MS, everyMs ?? w.DEFAULT_WATCH_EVERY_MS), env }));
+            log.info(`would write ${w.plistPath(env)} and load it with launchctl; nothing changed`);
+            return 0;
+          }
+          if (process.platform !== "darwin") {
+            log.err("macsub watch start installs a launchd agent (macOS only); elsewhere run `macsub watch run` from cron or a systemd timer");
+            return 1;
+          }
+          const r = await w.watchStart({
+            program,
+            ...(everyMs !== undefined ? { everyMs } : {}),
+            ...(live !== undefined ? { live: live as LivePolicyName } : {}),
+            ...(minDwellMs !== undefined ? { minDwellMs } : {}),
+          });
+          log.info(`watching: every ${fmtMinutes(r.cfg.everyMs!)}, live sessions: ${r.cfg.live ?? w.DEFAULT_LIVE_POLICY}`);
+          log.info(`agent: ${r.plist}`);
+          log.info(`log: tail -f ${join(pathsFor().macsubHome, "auto.log")}`);
+          log.info("off: macsub watch stop");
+          return 0;
+        }
+        case "stop": {
+          const r = await w.watchStop();
+          log.info(`watcher off${r.removed ? "; launchd agent removed" : ""}`);
+          return 0;
+        }
+        case "status": {
+          const st = await w.watchStatus();
+          const on = st.enabled && !st.envOff;
+          console.log(`watch: ${on ? "on" : "off"}${st.envOff ? " (MACSUB_WATCH=off)" : ""}`);
+          console.log(`agent: ${st.installed ? st.plist : "not installed"}${st.installed ? (st.loaded ? " (loaded)" : " (NOT loaded: macsub watch start)") : ""}`);
+          console.log(`every: ${fmtMinutes(st.everyMs)} · live sessions: ${st.live} · min gap between swaps: ${fmtMinutes(st.minDwellMs)}`);
+          if (st.lastSwapAt !== undefined) console.log(`last watcher swap: ${new Date(st.lastSwapAt).toISOString()}`);
+          console.log(`log: ${st.log}`);
+          const lines = await w.watchLogTail(process.env, values.lines !== undefined ? Number(values.lines) : 10);
+          for (const l of lines) console.log(`  ${l}`);
+          return 0;
+        }
+        case "run": {
+          const r = await w.watchTick(vault, active, { dryRun: values["dry-run"] === true });
+          if (process.stdout.isTTY || values["dry-run"]) console.log(`${r.action}: ${r.reason}`);
+          if (r.action === "swapped") await notify(`macsub: switched to ${r.to}`, r.reason);
+          return 0;
+        }
+        default:
+          usage("macsub watch start|stop|status|run");
+      }
+      return 0;
     }
 
     case "doctor": {
