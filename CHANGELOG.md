@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.2.0 - 2026-12-05
+
+- The best account is now the usable one whose week resets soonest (#13). The
+  old score (weekly % left ÷ hours to reset) preferred a fresh account over one
+  whose leftover allowance was about to expire: A 84% used, resetting in 75.5h
+  scored 0.21, B 0% used, resetting in 165.5h scored 0.60, so macsub picked B
+  and A's 16% expired unused. Now A wins and B's week is still there after A
+  resets. Usable still means not at a limit, 5%+ of the week left and a 5-hour
+  window that isn't nearly spent; a week not started yet counts as 7 days away.
+  The current account stays unless the other week resets 6h+ sooner (or the
+  current one is down to under 10%).
+- `macsub watch start|stop|status|run` (#13): a background watcher (a launchd
+  agent) that checks usage every 10 minutes (`--every`) and moves to the best
+  account without waiting for a limit. A swap makes running Claude Code sessions
+  (2.1.x) stop on "This session belongs to another account", so while sessions run it
+  waits unless every account's move to the pick was approved with "Continue,
+  and don't ask again" (`--live approved`, the default; `--live defer` always
+  waits, `--live always` swaps anyway). It also waits when it can't read the
+  sessions folder, and after a swap for 30 minutes (`--min-dwell`). Off by
+  default; `macsub watch stop` or `MACSUB_WATCH=off` turns it off. Decisions go
+  to `~/.macsub/auto.log` as `watch kept|swapped|deferred|skipped`.
+- `macsub best --auto` keeps the current account while other Claude Code
+  sessions are running, unless the move is approved (same `--live` policy as the
+  watcher), and no longer says running sessions keep their account after a swap;
+  they ask whether to continue as the new one. The README section on
+  automation explains what a swap does to running sessions.
+
 ## 0.1.16 - 2026-11-29
 
 - `macsub swap` no longer files a login made outside macsub under the wrong
