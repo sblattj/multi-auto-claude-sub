@@ -130,7 +130,7 @@ test("autoBest: the example (A 90%/7d vs B 10%/1d) swaps A → B", async (t) => 
   assert.equal(r.action, "swapped");
   assert.equal(r.to, "B");
   assert.deepEqual(s.calls, ["B"]);
-  assert.match(r.reason, /^90% of weekly left, resets in 1d; A: 10% of weekly left/);
+  assert.match(r.reason, /^90% of weekly left, resets in 1d; A: at a usage limit/);
   assert.match(await readFile(join(dir, "auto.log"), "utf8"), / limit swapped A->B /);
 });
 
@@ -184,7 +184,7 @@ test("autoBest: another auto-swap holding the lock → skipped as busy", async (
   const { env, dir } = await home(t);
   await mkdir(join(dir, "auto.lock"));
   const vault = new FakeVault([rec("A"), rec("B")], "A");
-  const r = await autoBest(vault, new FakeActive(), { trigger: "limit", env, fetchImpl: usageFetch({}).fetch });
+  const r = await autoBest(vault, new FakeActive(), { trigger: "limit", env, fetchImpl: usageFetch({}).fetch, lockWaitMs: 50 });
   assert.equal(r.action, "skipped");
   assert.equal(r.busy, true);
 });
@@ -199,4 +199,104 @@ test("autoBest: fewer than two accounts, or a throwing vault, never throw", asyn
   };
   const r = await autoBest(broken, new FakeActive(), { trigger: "auto", env });
   assert.deepEqual([r.action, r.reason], ["skipped", "error: disk on fire"]);
+});
+
+// ---------------------------------------------------------- use it up, then move
+
+const tok = (n: string) => `sk-ant-fake-access-${n}`;
+const opts = (env: NodeJS.ProcessEnv, f: { fetch: FetchImpl }, s: { impl: typeof swap }, at = NOW) => ({
+  env,
+  fetchImpl: f.fetch,
+  swapImpl: s.impl,
+  client: noRefresh,
+  now: () => at,
+});
+
+test("on-limit: the limit counts even when usage still shows room, and the next check does not move back", async (t) => {
+  const { env } = await home(t);
+  const vault = new FakeVault([rec("A"), rec("B")], "A");
+  const f = usageFetch({ [tok("A")]: [99, 10 * HOUR], [tok("B")]: [0, 165 * HOUR] });
+  const s = swapSpy(vault);
+  const auto = await autoBest(vault, new FakeActive(), { trigger: "auto", ...opts(env, f, s) });
+  assert.equal(auto.action, "kept", "99% used is still used up first");
+  const hit = await autoBest(vault, new FakeActive(), { trigger: "limit", ...opts(env, f, s) });
+  assert.deepEqual([hit.action, hit.to], ["swapped", "B"]);
+  const tick = await autoBest(vault, new FakeActive(), { trigger: "watch", ...opts(env, f, s, NOW + 10 * 60_000) });
+  assert.equal(tick.action, "kept", "A still shows 99%, but it was just refused");
+  assert.deepEqual(s.calls, ["B"]);
+});
+
+test("on-limit: goes back once the 5-hour window of the limited account resets", async (t) => {
+  const { env, dir } = await home(t);
+  const snap = (pct: number, resetIn: number, session?: [number, number]) => ({
+    fetchedAt: NOW,
+    scoped: [],
+    weekly: { pct, resetsAt: NOW + resetIn },
+    ...(session ? { session: { pct: session[0], resetsAt: NOW + session[1] } } : {}),
+  });
+  await writeFile(join(dir, "usage.json"), JSON.stringify({ A: snap(60, 2 * DAY, [97, 2 * HOUR]), B: snap(10, 6 * DAY) }));
+  const vault = new FakeVault([rec("A"), rec("B")], "A");
+  const down = { fetch: (async () => new Response("{}", { status: 500 })) as FetchImpl };
+  const s = swapSpy(vault);
+  assert.equal((await autoBest(vault, new FakeActive(), { trigger: "limit", ...opts(env, down, s) })).to, "B");
+  assert.equal((await autoBest(vault, new FakeActive(), { trigger: "watch", ...opts(env, down, s, NOW + 2 * HOUR - 60_000) })).action, "kept");
+  assert.equal((await autoBest(vault, new FakeActive(), { trigger: "watch", ...opts(env, down, s, NOW + 2 * HOUR + 60_000) })).to, "A");
+});
+
+test("on-limit: a second session's late hook does not mark the new account as limited", async (t) => {
+  const { env } = await home(t);
+  const vault = new FakeVault([rec("A"), rec("B"), rec("C")], "A");
+  const f = usageFetch({ [tok("A")]: [99, 10 * HOUR], [tok("B")]: [0, 5 * DAY], [tok("C")]: [0, 6 * DAY] });
+  const s = swapSpy(vault);
+  await autoBest(vault, new FakeActive(), { trigger: "limit", ...opts(env, f, s) });
+  const late = await autoBest(vault, new FakeActive(), { trigger: "limit", ...opts(env, f, s, NOW + 20_000) });
+  assert.deepEqual([late.action, late.from, late.alreadyMoved], ["kept", "B", true]);
+  const real = await autoBest(vault, new FakeActive(), { trigger: "limit", ...opts(env, f, s, NOW + HOUR) });
+  assert.deepEqual([real.action, real.to], ["swapped", "C"], "an hour later it is B's own limit");
+});
+
+test("on-limit: a hung usage read falls back to the cached numbers", async (t) => {
+  const { env, dir } = await home(t);
+  const snap = (pct: number, resetIn: number) => ({ fetchedAt: NOW - HOUR, scoped: [], weekly: { pct, resetsAt: NOW + resetIn } });
+  await writeFile(join(dir, "usage.json"), JSON.stringify({ A: snap(90, 10 * HOUR), B: snap(0, 165 * HOUR) }));
+  const vault = new FakeVault([rec("A"), rec("B")], "A");
+  const hang = { fetch: (() => new Promise(() => {})) as FetchImpl };
+  const s = swapSpy(vault);
+  const r = await autoBest(vault, new FakeActive(), { trigger: "limit", ...opts(env, hang, s), timeoutMs: 100 });
+  assert.deepEqual([r.action, r.to], ["swapped", "B"]);
+});
+
+test("on-limit: when the best account needs a login, the next usable one is tried", async (t) => {
+  const { env } = await home(t);
+  const cache = { B: { fetchedAt: NOW - HOUR, scoped: [], weekly: { pct: 10, resetsAt: NOW + DAY } } };
+  await writeFile(join(env.MACSUB_HOME!, "usage.json"), JSON.stringify(cache));
+  const vault = new FakeVault([rec("A"), rec("B", NOW - HOUR), rec("C")], "A");
+  const f = usageFetch({ [tok("A")]: [100, 10 * HOUR], [tok("C")]: [0, 6 * DAY] });
+  const s = swapSpy(vault);
+  const r = await autoBest(vault, new FakeActive(), { trigger: "limit", ...opts(env, f, s) });
+  assert.deepEqual([r.action, r.to], ["swapped", "C"]);
+  assert.match(r.reason, /B needs a login/);
+});
+
+test("on-limit: waits for a running check instead of giving up", async (t) => {
+  const { env, dir } = await home(t);
+  await mkdir(join(dir, "auto.lock"));
+  setTimeout(() => void rm(join(dir, "auto.lock"), { recursive: true, force: true }), 200);
+  const vault = new FakeVault([rec("A"), rec("B")], "A");
+  const f = usageFetch({ [tok("A")]: [100, 10 * HOUR], [tok("B")]: [0, 165 * HOUR] });
+  const s = swapSpy(vault);
+  const r = await autoBest(vault, new FakeActive(), { trigger: "limit", ...opts(env, f, s) });
+  assert.deepEqual([r.action, r.to], ["swapped", "B"]);
+});
+
+test("on-limit: a temporary 429 is not a spent account", async (t) => {
+  const { env } = await home(t);
+  const vault = new FakeVault([rec("A"), rec("B")], "A");
+  const f = usageFetch({ [tok("A")]: [30, 10 * HOUR], [tok("B")]: [0, 165 * HOUR] });
+  const s = swapSpy(vault);
+  const r = await autoBest(vault, new FakeActive(), { trigger: "limit", planLimit: false, ...opts(env, f, s) });
+  assert.equal(r.action, "kept");
+  const next = await autoBest(vault, new FakeActive(), { trigger: "watch", ...opts(env, f, s, NOW + 10 * 60_000) });
+  assert.equal(next.action, "kept");
+  assert.deepEqual(s.calls, []);
 });

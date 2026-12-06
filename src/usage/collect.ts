@@ -11,6 +11,7 @@ import { writeFileAtomic } from "../vault/store.js";
 import { describeError } from "../util/net.js";
 import { redact } from "../util/log.js";
 import { fetchUsage, type UsageSnapshot } from "./usage.js";
+import { limitsFileFor, readLimits } from "./limits.js";
 
 export interface AccountUsage {
   name: string;
@@ -20,6 +21,8 @@ export interface AccountUsage {
   cached?: boolean;
   /** why there is no live reading */
   error?: string;
+  /** a session was refused on this account: blocked until then (epoch ms) */
+  limitedUntil?: number;
 }
 
 export interface CollectOptions {
@@ -48,11 +51,18 @@ export async function collectUsage(vault: Vault, active: ActiveState, opts: Coll
   const env = opts.env ?? process.env;
   const cacheFile = opts.cacheFile ?? pathsFor(env).usageCacheFile;
   const now = opts.now ?? Date.now;
-  const [recs, activeName, cache] = await Promise.all([vault.list(), vault.activeAccount(), readUsageCache(cacheFile)]);
+  const [recs, activeName, cache, limits] = await Promise.all([
+    vault.list(),
+    vault.activeAccount(),
+    readUsageCache(cacheFile),
+    readLimits(limitsFileFor(cacheFile)),
+  ]);
 
   const results = await Promise.all(
     recs.map(async (rec): Promise<AccountUsage> => {
       const out: AccountUsage = { name: rec.name, email: rec.oauthAccount.emailAddress };
+      const until = limits.until[rec.name];
+      if (until !== undefined && until > now()) out.limitedUntil = until;
       try {
         const token = await accessTokenFor(vault, active, rec, rec.name === activeName, opts);
         out.usage = await fetchUsage(token, opts.fetchImpl, now);

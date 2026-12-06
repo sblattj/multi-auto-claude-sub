@@ -17,7 +17,7 @@
  *            target is already approved; otherwise defer and log
  *   defer:   never swap while a session is live
  *   always:  swap anyway (running sessions will ask)
- * The on-limit hook is separate and unchanged.
+ * The on-limit hook has no such gate: the session that hit the limit has stopped.
  */
 import { execFile } from "node:child_process";
 import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
@@ -33,7 +33,7 @@ export const LIVE_POLICIES: readonly LivePolicy[] = ["approved", "defer", "alway
 export const DEFAULT_LIVE_POLICY: LivePolicy = "approved";
 export const DEFAULT_WATCH_EVERY_MS = 10 * 60_000;
 export const MIN_WATCH_EVERY_MS = 2 * 60_000;
-/** after a watcher swap, no other watcher swap for this long */
+/** after a watcher swap, no other watcher swap for this long, unless the current account is at a limit */
 export const DEFAULT_MIN_DWELL_MS = 30 * 60_000;
 /** usage read cap per tick */
 export const WATCH_TIMEOUT_MS = 8_000;
@@ -148,11 +148,13 @@ export interface GateInput {
   now: number;
   lastSwapAt?: number;
   minDwellMs: number;
+  /** the current account is at a limit and the target is not: don't wait out the dwell */
+  leavingBlocked?: boolean;
 }
 
 /** null = go ahead; otherwise why the watcher waits. */
 export function watchGate(g: GateInput): string | null {
-  if (g.lastSwapAt !== undefined && g.now - g.lastSwapAt < g.minDwellMs) {
+  if (!g.leavingBlocked && g.lastSwapAt !== undefined && g.now - g.lastSwapAt < g.minDwellMs) {
     const mins = Math.ceil((g.minDwellMs - (g.now - g.lastSwapAt)) / 60_000);
     return `the watcher swapped ${Math.round((g.now - g.lastSwapAt) / 60_000)}m ago; next swap allowed in ${mins}m`;
   }
@@ -216,7 +218,7 @@ export async function watchTick(vault: Vault, active: ActiveState, opts: TickOpt
     env,
     now,
     ...opts.auto,
-    gate: async ({ to, recs }) => {
+    gate: async ({ to, recs, leavingBlocked }) => {
       const why = watchGate({
         policy,
         live: await scanLiveSessions(env, opts.alive),
@@ -226,6 +228,7 @@ export async function watchTick(vault: Vault, active: ActiveState, opts: TickOpt
         now: now(),
         ...(cfg.lastSwapAt !== undefined ? { lastSwapAt: cfg.lastSwapAt } : {}),
         minDwellMs: cfg.minDwellMs ?? DEFAULT_MIN_DWELL_MS,
+        leavingBlocked,
       });
       if (why !== null) return why;
       return opts.dryRun ? "dry run" : null;

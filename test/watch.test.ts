@@ -355,3 +355,17 @@ test("best --auto gate (sessionGate): other sessions running block an unapproved
   assert.equal(await sessionGate(sc.env, "approved", { to: "A", recs }, (p) => p === 99), null);
   assert.match((await sessionGate(sc.env, "defer", { to: "A", recs }, (p) => p === 99))!, /live policy defer/);
 });
+
+test("watch tick: the wait between swaps does not hold the login on a blocked account", async (t) => {
+  const snap = (pct: number, resetIn: number) => ({ fetchedAt: NOW - 60_000, scoped: [], weekly: { pct, resetsAt: NOW + resetIn } });
+  const recent = { enabled: true, lastSwapAt: NOW - 5 * 60_000 };
+  const blocked = await scene(t, recent);
+  await writeFile(join(blocked.env.MACSUB_HOME!, "usage.json"), JSON.stringify({ A: snap(50, 5 * DAY), B: snap(100, DAY) }));
+  const r = await blocked.tick();
+  assert.deepEqual([r.action, r.to], ["swapped", "A"]);
+
+  // both blocked: moving to the one that frees up first is not urgent
+  const both = await scene(t, recent);
+  await writeFile(join(both.env.MACSUB_HOME!, "usage.json"), JSON.stringify({ A: snap(100, DAY), B: snap(100, 5 * DAY) }));
+  assert.equal((await both.tick()).action, "deferred");
+});

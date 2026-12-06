@@ -32,6 +32,7 @@ $MACSUB_HOME (default ~/.macsub)/
                                "watch"?: {enabled, everyMs, live, minDwellMs, lastSwapAt}}; writes merge keys
   accounts/<slug>.json        AccountRecord (see src/types.ts), mode 0600
   usage.json                  last usage snapshot per account (no secrets), mode 0600
+  limits.json                 limits that were hit and the last swap (§12, no secrets), mode 0600
 ```
 
 Opt-in login password (macOS) stored as Keychain generic password, service
@@ -278,15 +279,25 @@ else (only when refreshing is allowed) `refreshAccount` (L1, never a browser).
 Failed live reads fall back to `usage.json`, marked cached.
 
 Ranking (`src/usage/rank.ts`), earliest deadline first: windows whose reset
-passed count as empty. Tier `blocked` if the weekly or 5h window is at ≥100%
-(sorted by when it frees up); `unknown` without data; `low` under 5% weekly left;
-else `ready`. Deadline = the weekly reset (now + 7d when the week has not
-started). Tired = 5h window under 25% left and not resetting within 30 min. Order:
-tier (ready, low, unknown, blocked), then rested before tired, then deadline
-ascending, then weekly % left descending, then name. Sticky: the current account
-is kept when it shares the top account's tier and tired flag and either its
-deadline is at most 6h later than the top's, or it is ready and the top has under
-10% of its week left.
+passed count as empty. Tier `blocked` if the weekly or 5h window is at ≥100% or a
+recorded limit (§12) has not expired (sorted by when it frees up); `unknown`
+without data; else `ready`. Deadline = the weekly reset (now + 7d when the week has
+not started). Order: tier (ready, unknown, blocked), then deadline ascending, then
+weekly % left descending, then name.
+
+Pick (`pickBest`): an account is used up before it is left. Worth moving to =
+ready, at least 10% of its week left, and not tired (5h window under 25% left and
+not resetting within 30 min).
+
+- Current is ready: keep it, unless the first account worth moving to has a
+  deadline more than 6h sooner.
+- Current is blocked: the first account worth moving to, else the top of the order
+  (a nearly spent one, then unknown usage, then the one that frees up first).
+- Current has unknown usage: the first worth moving to, else the top; no pick when
+  no account has usage data.
+
+Example: A 97% used resetting in 10h, B 0% used resetting in 165h. On A: stay. A at
+100%, or refused: B. A's 5h window resets and it has 10%+ of its week left: back to A.
 
 Why not % left ÷ hours (the rule up to 0.1.16): A 84% used resetting in 75.5h vs B
 0% used resetting in 165.5h scored A 0.21, B 0.60 and picked B, so A's 16% expired
@@ -299,18 +310,23 @@ unused. Earliest deadline picks A; B's week is still there after A resets.
 8s read timeout, §13):
 
 1. Fewer than two vaulted accounts: skipped.
-2. Try-once lock `~/.macsub/auto.lock` (stale after 120s). Held: skipped as busy
-   (no notification), so N sessions limited together make one swap.
+1a. `on-limit` on a plan limit: record it (below), before the lock.
+2. Lock `~/.macsub/auto.lock` (stale after 120s), tried once; `on-limit` waits up to
+   8s. Held: skipped as busy (no notification). The active account is read again
+   under the lock. N sessions limited together make one swap: the later ones find
+   the limited account already left and stay quiet.
 3. Cheap path (`--max-age`, `best --auto` only): every account has a cached
    snapshot no older than max-age and §11 still picks the current account: kept,
    no request.
 4. Live read: `collectUsage` with `refresh: false` (no token refreshes), abandoned
-   after the timeout. Timeout, no data: skipped.
+   after the timeout. Timeout: skipped, unless the cache and recorded limits say the
+   current account is blocked; then they decide. No data: skipped.
 5. Best is current: kept.
 5a. `gate` (watch, and `best --auto` with the §13 live-session check only, no
    dwell; policy `--live`, else watch config, else approved): a reason →
    `deferred`, nothing refreshed or swapped. `on-limit` has no gate.
-6. `refreshAccount` (L1) on the target; anything but fresh/refreshed: skipped with
+6. `refreshAccount` (L1) on the target; anything but fresh/refreshed: drop it and
+   pick again from step 5. Nothing left to move to: skipped with
    `run: macsub login <name>`. Never L2/L3.
 7. §4 swap. Failure: skipped.
 
@@ -321,8 +337,18 @@ the keychain write is delete-then-add). Every decision appends
 `~/.macsub/auto.log` (trimmed to its newer half past 256 KB). Errors become
 skipped; neither command exits non-zero.
 
+Recorded limits (`src/usage/limits.ts`, `~/.macsub/limits.json`): `until` (account →
+epoch ms it counts as blocked to) and `lastSwap` `{from, to, at}` (automatic and
+manual swaps). `until` = the per-model reset when one is at ≥100% and the 5h window
+is under 90%; else the 5h reset; else now + 1h. Never the weekly reset: the usage
+numbers show a spent week themselves. A limit reported within 2 min of a swap to the
+active account belongs to the account just left. Read by every ranking caller
+(`usage`, `best`, `autoBest`, `statusline`).
+
 `on-limit` reads the hook JSON from stdin (1s cap); a payload whose `error` is set
-and is not `rate_limit` is ignored. Notification: `osascript display
+and is not `rate_limit` is ignored. Claude Code sends `rate_limit` for every 429, so
+`last_assistant_message` starting with "API Error", or saying "experiencing high
+load" or "requires usage credits", is not recorded; the usage numbers alone decide. Notification: `osascript display
 notification` with title and body passed as argv (never interpolated), stderr
 off macOS.
 
@@ -366,7 +392,8 @@ So a swap can't be "new sessions only": every swap reaches running sessions.
 - `watch run` (one tick): off when `MACSUB_WATCH=off` or `enabled !== true`
   (skipped). Else `autoBest` with this gate, checked only when the pick differs
   from the current account:
-  1. `now - lastSwapAt < minDwellMs`: wait.
+  1. `now - lastSwapAt < minDwellMs`: wait, unless the current account is blocked and
+     the pick is not.
   2. Scan `<configDir>/sessions/<pid>.json` for live pids (`kill(pid, 0)`, EPERM
      counts as alive). A missing folder is no sessions; any other read error:
      wait (fail closed).

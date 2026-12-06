@@ -20,7 +20,8 @@ import { pathsFor } from "./paths.js";
 import { swap as realSwap } from "./swap/swap.js";
 import { acquireDirLock, LockTimeoutError } from "./swap/locks.js";
 import { collectUsage, readUsageCache, type AccountUsage } from "./usage/collect.js";
-import { pickBest, rankAccounts, type Ranked } from "./usage/rank.js";
+import { limitsFileFor, readLimits, recordLimit, recordSwap } from "./usage/limits.js";
+import { pickBest, rankAccounts, rankOne, type Candidate, type Ranked } from "./usage/rank.js";
 import { describeRank } from "./usage/format.js";
 import { describeError } from "./util/net.js";
 
@@ -31,8 +32,14 @@ export interface AutoOptions {
   /** keep the current account without any request when every account's cached
    *  usage is at most this old and still ranks it best */
   maxAgeMs?: number;
-  /** cap on reading usage (default 4s); on timeout nothing changes */
+  /** cap on reading usage (default 4s); on timeout nothing changes, unless the
+   *  current account is known to be at a limit: then the cached numbers decide */
   timeoutMs?: number;
+  /** trigger "limit" only: false when the refusal was not a plan limit (see
+   *  isPlanLimit), so the usage numbers alone decide */
+  planLimit?: boolean;
+  /** how long to wait for another run to finish (default: 8s after a limit, else 0) */
+  lockWaitMs?: number;
   env?: NodeJS.ProcessEnv;
   fetchImpl?: FetchImpl;
   client?: TokenRefresher;
@@ -42,7 +49,7 @@ export interface AutoOptions {
   detectSessions?: () => Promise<string[]>;
   /** last say before the target is refreshed and installed: return a reason
    *  to defer (nothing changes, action "deferred"), or null to go ahead */
-  gate?: (move: { from: string | null; to: string; recs: AccountRecord[] }) => Promise<string | null>;
+  gate?: (move: { from: string | null; to: string; recs: AccountRecord[]; leavingBlocked: boolean }) => Promise<string | null>;
 }
 
 export type AutoAction = "kept" | "swapped" | "skipped" | "deferred";
@@ -54,9 +61,13 @@ export interface AutoResult {
   reason: string;
   /** skipped because another auto-swap holds the lock (not worth a notification) */
   busy?: boolean;
+  /** the limit was on an account another run has already left: nothing to announce */
+  alreadyMoved?: boolean;
 }
 
 export const DEFAULT_AUTO_TIMEOUT_MS = 4_000;
+/** a limit hook must not be lost to a watcher check that started just before it */
+const LIMIT_LOCK_WAIT_MS = 8_000;
 const LOCK_STALE_MS = 120_000;
 const LOG_MAX_BYTES = 256 * 1024;
 
@@ -91,13 +102,24 @@ async function decideAndSwap(
   home: string,
 ): Promise<AutoResult> {
   const now = opts.now ?? Date.now;
-  const from = await vault.activeAccount();
+  let from = await vault.activeAccount();
   const recs = await vault.list();
   if (recs.length < 2) return { action: "skipped", from, reason: "fewer than two vaulted accounts" };
 
+  const cacheFile = pathsFor(env).usageCacheFile;
+  const limitsFile = limitsFileFor(cacheFile);
+  // before the lock: a swap already under way must not change whose limit this is
+  const limited =
+    opts.trigger === "limit" && opts.planLimit !== false && from !== null
+      ? await recordLimit(limitsFile, from, await readUsageCache(cacheFile), now())
+      : undefined;
+
   let lock;
   try {
-    lock = await acquireDirLock(join(home, "auto.lock"), { staleMs: LOCK_STALE_MS, waitMs: 0 });
+    lock = await acquireDirLock(join(home, "auto.lock"), {
+      staleMs: LOCK_STALE_MS,
+      waitMs: opts.lockWaitMs ?? (opts.trigger === "limit" ? LIMIT_LOCK_WAIT_MS : 0),
+    });
   } catch (err) {
     if (err instanceof LockTimeoutError) {
       return { action: "skipped", from, reason: "another auto-swap is running", busy: true };
@@ -105,15 +127,22 @@ async function decideAndSwap(
     throw err;
   }
   try {
+    from = await vault.activeAccount(); // the run we waited for may have swapped
+    const cachedCandidates = async (): Promise<Candidate[]> => {
+      const [cache, limits] = await Promise.all([readUsageCache(cacheFile), readLimits(limitsFile)]);
+      return recs.map((r) => ({
+        name: r.name,
+        ...(cache[r.name] ? { usage: cache[r.name]! } : {}),
+        ...(limits.until[r.name] !== undefined ? { limitedUntil: limits.until[r.name]! } : {}),
+      }));
+    };
+
     // cheap path: fresh cache that still ranks the current account first
     if (opts.maxAgeMs !== undefined && from !== null) {
-      const cache = await readUsageCache(pathsFor(env).usageCacheFile);
-      const fresh = recs.every((r) => {
-        const s = cache[r.name];
-        return s !== undefined && now() - s.fetchedAt <= opts.maxAgeMs!;
-      });
+      const cands = await cachedCandidates();
+      const fresh = cands.every((c) => c.usage !== undefined && now() - c.usage.fetchedAt <= opts.maxAgeMs!);
       if (fresh) {
-        const ranked = rankAccounts(recs.map((r) => ({ name: r.name, usage: cache[r.name]! })), now());
+        const ranked = rankAccounts(cands, now());
         if (pickBest(ranked, from)?.name === from) {
           return { action: "kept", from, reason: `${from} is still best (usage checked within ${Math.round(opts.maxAgeMs / 60_000)}m)` };
         }
@@ -122,7 +151,7 @@ async function decideAndSwap(
 
     // live read, no token refreshes (abandoning it on timeout is harmless)
     const timeoutMs = opts.timeoutMs ?? DEFAULT_AUTO_TIMEOUT_MS;
-    const usages = await within(
+    const read = await within(
       collectUsage(vault, active, {
         refresh: false,
         ...(opts.env ? { env: opts.env } : {}),
@@ -131,40 +160,60 @@ async function decideAndSwap(
       }),
       timeoutMs,
     );
-    if (usages === TIMED_OUT) {
-      return { action: "skipped", from, reason: `usage check timed out after ${timeoutMs / 1000}s` };
+    let usages: (Candidate & { error?: string })[];
+    if (read === TIMED_OUT) {
+      // staying is fine, unless the current account can't be used
+      usages = await cachedCandidates();
+      const cur = usages.find((u) => u.name === from);
+      if (!cur || rankOne(cur, now()).tier !== "blocked") {
+        return { action: "skipped", from, reason: `usage check timed out after ${timeoutMs / 1000}s` };
+      }
+    } else {
+      usages = read;
     }
     const t = now();
-    const ranked = rankAccounts(usages, t);
-    const best = pickBest(ranked, from);
-    if (!best) return { action: "skipped", from, reason: `no usage data (${errorsOf(usages)})` };
-    if (best.name === from) return { action: "kept", from, reason: `${from} is best (${describeRank(best, t)})` };
+    let ranked = rankAccounts(usages, t);
+    const curBlocked = ranked.find((r) => r.name === from)?.tier === "blocked";
+    /** better accounts that could not be installed, best first */
+    const dead: { name: string; detail: string }[] = [];
+    const needLogin = () =>
+      `${dead[0]!.name} is best but its token needs a login${dead[0]!.detail}; run: macsub login ${dead[0]!.name}`;
+    for (;;) {
+      const best = pickBest(ranked, from);
+      if (!best || best.name === from) {
+        if (dead.length > 0) return { action: "skipped", from, reason: needLogin() };
+        if (!best) return { action: "skipped", from, reason: `no usage data (${errorsOf(usages)})` };
+        // another session's hook already left the limited account
+        const moved = limited !== undefined && limited !== from;
+        return { action: "kept", from, reason: `${best.name} is best (${describeRank(best, t)})`, ...(moved ? { alreadyMoved: true } : {}) };
+      }
 
-    if (opts.gate) {
-      const why = await opts.gate({ from, to: best.name, recs });
-      if (why !== null) return { action: "deferred", from, to: best.name, reason: `${best.name} is best (${describeRank(best, t)}) but ${why}` };
-    }
+      if (opts.gate) {
+        const why = await opts.gate({ from, to: best.name, recs, leavingBlocked: curBlocked && best.tier !== "blocked" });
+        if (why !== null) return { action: "deferred", from, to: best.name, reason: `${best.name} is best (${describeRank(best, t)}) but ${why}` };
+      }
 
-    // the target must hold a working token before it is installed: L1 only
-    const r = await refreshAccount(vault, active, best.name, opts.client ?? new OAuthClient(opts.fetchImpl), {
-      ...(opts.env ? { env: opts.env } : {}),
-    });
-    if (r.level !== "fresh" && r.level !== "refreshed") {
-      return {
-        action: "skipped",
-        from,
-        reason: `${best.name} is best but its token needs a login${r.detail ? ` (${r.detail})` : ""}; run: macsub login ${best.name}`,
-      };
-    }
+      // the target must hold a working token before it is installed: L1 only
+      const r = await refreshAccount(vault, active, best.name, opts.client ?? new OAuthClient(opts.fetchImpl), {
+        ...(opts.env ? { env: opts.env } : {}),
+      });
+      if (r.level !== "fresh" && r.level !== "refreshed") {
+        dead.push({ name: best.name, detail: r.detail ? ` (${r.detail})` : "" });
+        ranked = ranked.filter((x) => x.name !== best.name);
+        continue;
+      }
 
-    const res = await (opts.swapImpl ?? realSwap)(vault, active, best.name, {
-      ...(opts.env ? { env: opts.env } : {}),
-      ...(opts.detectSessions ? { detectSessions: opts.detectSessions } : {}),
-    });
-    if (res.outcome.startsWith("failed")) {
-      return { action: "skipped", from, reason: `swap to ${best.name} failed: ${res.outcome}${res.detail ? ` (${res.detail})` : ""}` };
+      await recordSwap(limitsFile, from, best.name, now());
+      const res = await (opts.swapImpl ?? realSwap)(vault, active, best.name, {
+        ...(opts.env ? { env: opts.env } : {}),
+        ...(opts.detectSessions ? { detectSessions: opts.detectSessions } : {}),
+      });
+      if (res.outcome.startsWith("failed")) {
+        return { action: "skipped", from, reason: `swap to ${best.name} failed: ${res.outcome}${res.detail ? ` (${res.detail})` : ""}` };
+      }
+      const skipped = dead.map((d) => `; ${d.name} needs a login: macsub login ${d.name}`).join("");
+      return { action: "swapped", from, to: best.name, reason: describeWhy(best, ranked, t) + skipped };
     }
-    return { action: "swapped", from, to: best.name, reason: describeWhy(best, ranked, t) };
   } finally {
     await lock.release();
   }
@@ -175,7 +224,7 @@ function describeWhy(best: Ranked, ranked: Ranked[], now: number): string {
   return `${describeRank(best, now)}${others.length ? `; ${others.join("; ")}` : ""}`;
 }
 
-function errorsOf(usages: AccountUsage[]): string {
+function errorsOf(usages: Pick<AccountUsage, "name" | "error">[]): string {
   return usages.map((u) => `${u.name}: ${u.error ?? "no data"}`).join("; ");
 }
 

@@ -19,6 +19,8 @@ export interface StatuslineInput {
   names: string[];
   activeName: string | null;
   cache: Record<string, UsageSnapshot>;
+  /** account name → blocked until, from limits.json */
+  limits?: Record<string, number>;
   now: number;
   color: boolean;
 }
@@ -60,7 +62,11 @@ export function renderStatusline(inp: StatuslineInput): string {
   }
   let out = `${paint(ANSI.label, "5h/7d")} ${parts.join(" · ")}`;
   const ranked = rankAccounts(
-    inp.names.map((name) => ({ name, ...(inp.cache[name] ? { usage: inp.cache[name] } : {}) })),
+    inp.names.map((name) => ({
+      name,
+      ...(inp.cache[name] ? { usage: inp.cache[name] } : {}),
+      ...(inp.limits?.[name] !== undefined ? { limitedUntil: inp.limits[name] } : {}),
+    })),
     inp.now,
   );
   const best = pickBest(ranked, inp.activeName);

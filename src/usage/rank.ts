@@ -12,32 +12,38 @@
  * Use A's last 16% before Tuesday, then B; B still has its whole week after.
  * (The old "% left per hour" score picked B: 0.60 vs 0.21, and A's 16% expired.)
  *
- * "Usable" means: not at a limit (blocked), at least LOW_WEEKLY_LEFT % of the
- * week left (else "low"), and a 5-hour window with room ("tired" accounts rank
- * after rested ones until that window resets). A week that has not started
- * yet counts as resetting a full week from now, so an account whose clock is
- * not running yet is used last and its clock starts as late as possible.
+ * That account is used UP: macsub stays on it until it is at a limit, however
+ * little is left, and only then moves on. After a 5-hour limit it goes back
+ * once that window resets, as long as its week still ends first.
+ *
+ * A swap interrupts running sessions, so it must not land on an account that
+ * stops again at once: one with under SWITCH_MIN_LEFT % of its week left, or
+ * with its 5-hour window nearly spent ("tired"), is only moved to when nothing
+ * better is usable. Neither is ever a reason to leave. A week that has not
+ * started yet counts as resetting a full week from now, so an account whose
+ * clock is not running yet is used last and its clock starts as late as possible.
  */
 import type { UsageSnapshot, UsageWindow } from "./usage.js";
 
 const HOUR = 3_600_000;
 const WEEK_MS = 168 * HOUR;
-/** under this much weekly allowance left, an account ranks behind usable ones */
-export const LOW_WEEKLY_LEFT = 5;
 /** a 5-hour window with at least this much left does not make an account tired */
 export const SESSION_COMFORT_LEFT = 25;
 /** a 5-hour window resetting this soon counts as fresh */
 const SESSION_RESET_SOON_MS = 30 * 60_000;
 /** stay on the current account unless another's week resets this much sooner */
 export const STICKY_RESET_MS = 6 * HOUR;
-/** never leave a usable account for one with less than this % of its week left */
+/** do not move to an account with less than this % of its week left if another is usable */
 export const SWITCH_MIN_LEFT = 10;
 
-export type Tier = "ready" | "low" | "unknown" | "blocked";
+export type Tier = "ready" | "unknown" | "blocked";
 
 export interface Candidate {
   name: string;
   usage?: UsageSnapshot;
+  /** a session was refused on this account: blocked until then whatever the
+   *  usage numbers say (see limits.ts) */
+  limitedUntil?: number;
 }
 
 export interface Ranked {
@@ -62,14 +68,18 @@ function current(w: UsageWindow | undefined, now: number): UsageWindow | undefin
 
 export function rankOne(c: Candidate, now: number = Date.now()): Ranked {
   const week = current(c.usage?.weekly, now);
-  if (!c.usage || !week) return { name: c.name, tier: "unknown" };
+  const limited = c.limitedUntil !== undefined && c.limitedUntil > now ? [c.limitedUntil] : [];
+  if (!c.usage || !week) {
+    return limited.length > 0 ? { name: c.name, tier: "blocked", availableAt: limited[0]! } : { name: c.name, tier: "unknown" };
+  }
   const session = current(c.usage.session, now);
   const weeklyLeft = Math.max(0, 100 - week.pct);
   const base = { name: c.name, weeklyLeft, weeklyResetsAt: week.resetsAt };
 
   const blockedUntil = [week, session]
     .filter((w): w is UsageWindow => w !== undefined && w.pct >= 100 && w.resetsAt !== null)
-    .map((w) => w.resetsAt!);
+    .map((w) => w.resetsAt!)
+    .concat(limited);
   if (blockedUntil.length > 0) {
     return { ...base, tier: "blocked", availableAt: Math.max(...blockedUntil) };
   }
@@ -79,12 +89,12 @@ export function rankOne(c: Candidate, now: number = Date.now()): Ranked {
     session !== undefined &&
     100 - session.pct < SESSION_COMFORT_LEFT &&
     !(session.resetsAt !== null && session.resetsAt - now <= SESSION_RESET_SOON_MS);
-  return { ...base, tier: weeklyLeft < LOW_WEEKLY_LEFT ? "low" : "ready", deadline, tired };
+  return { ...base, tier: "ready", deadline, tired };
 }
 
-const TIER_ORDER: Record<Tier, number> = { ready: 0, low: 1, unknown: 2, blocked: 3 };
+const TIER_ORDER: Record<Tier, number> = { ready: 0, unknown: 1, blocked: 2 };
 
-/** Best first: rested before tired, then soonest weekly reset, then most left. */
+/** Usable accounts first, soonest weekly reset first, then most left. */
 export function rankAccounts(cands: Candidate[], now: number = Date.now()): Ranked[] {
   return cands
     .map((c) => rankOne(c, now))
@@ -93,34 +103,30 @@ export function rankAccounts(cands: Candidate[], now: number = Date.now()): Rank
         TIER_ORDER[a.tier] - TIER_ORDER[b.tier] ||
         (a.tier === "blocked"
           ? (a.availableAt ?? Infinity) - (b.availableAt ?? Infinity)
-          : Number(a.tired ?? false) - Number(b.tired ?? false) ||
-            (a.deadline ?? Infinity) - (b.deadline ?? Infinity) ||
+          : (a.deadline ?? Infinity) - (b.deadline ?? Infinity) ||
             (b.weeklyLeft ?? 0) - (a.weeklyLeft ?? 0)) ||
         a.name.localeCompare(b.name),
     );
 }
 
+/** Enough left that a swap to it is worth interrupting sessions for. */
+function worthMovingTo(r: Ranked): boolean {
+  return r.tier === "ready" && (r.weeklyLeft ?? 0) >= SWITCH_MIN_LEFT && !r.tired;
+}
+
 /**
- * The account to use. Keeps `currentName` when it is just as usable as the
- * top pick (same tier, both rested or both tired) and either its week resets
- * within STICKY_RESET_MS of the top's, or the top has under SWITCH_MIN_LEFT %
- * left: a swap restarts sessions, so it has to buy something. undefined when
- * no account has usage data.
+ * The account to use. A usable current account is only left for one worth
+ * moving to whose week resets more than STICKY_RESET_MS sooner. A blocked one
+ * is left for the first account worth moving to, else for any usable one, else
+ * for one whose usage is unknown, else for whichever frees up first. undefined
+ * when no account has usage data.
  */
 export function pickBest(ranked: Ranked[], currentName: string | null): Ranked | undefined {
   const top = ranked[0];
-  if (!top || top.tier === "unknown") return undefined;
   const cur = currentName === null ? undefined : ranked.find((r) => r.name === currentName);
-  if (
-    cur &&
-    cur !== top &&
-    cur.tier === top.tier &&
-    (cur.tier === "ready" || cur.tier === "low") &&
-    Boolean(cur.tired) === Boolean(top.tired) &&
-    ((cur.deadline ?? Infinity) - (top.deadline ?? Infinity) <= STICKY_RESET_MS ||
-      (cur.tier === "ready" && (top.weeklyLeft ?? 0) < SWITCH_MIN_LEFT))
-  ) {
-    return cur;
-  }
-  return top;
+  if (!top || (top.tier === "unknown" && cur?.tier !== "blocked")) return undefined;
+  if (!cur) return top;
+  const target = ranked.find(worthMovingTo);
+  if (cur.tier !== "ready") return target ?? top;
+  return target && (cur.deadline ?? Infinity) - (target.deadline ?? Infinity) > STICKY_RESET_MS ? target : cur;
 }

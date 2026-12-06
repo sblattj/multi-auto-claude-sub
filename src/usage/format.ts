@@ -72,7 +72,7 @@ export function describeRank(r: Ranked, now: number): string {
         r.weeklyResetsAt === null || r.weeklyResetsAt === undefined
           ? "week not started yet"
           : `resets in ${fmtDuration(r.weeklyResetsAt - now)}`;
-      return r.tier === "low" ? `only ${left}, ${reset}` : `${left}, ${reset}`;
+      return `${left}, ${reset}`;
     }
   }
 }

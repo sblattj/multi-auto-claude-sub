@@ -27,6 +27,7 @@ import { collectUsage, readUsageCache, type AccountUsage } from "./usage/collect
 import { pickBest, rankAccounts, type Ranked } from "./usage/rank.js";
 import { explainPick, fmtAge, fmtDetails, fmtReset, fmtWindow } from "./usage/format.js";
 import { autoBest, DEFAULT_AUTO_TIMEOUT_MS, type AutoResult } from "./auto.js";
+import { isPlanLimit, limitsFileFor, readLimits, recordSwap } from "./usage/limits.js";
 import { needsRefresh, renderStatusline, spawnBackgroundRefresh } from "./usage/statusline.js";
 import { parseDuration, resolveLoginTimeoutMs } from "./util/duration.js";
 import { packageVersion } from "./version.js";
@@ -85,10 +86,11 @@ Usage:
 Exit codes: 0 ok · 2 warnings only · 1 failure
 
 Best account: weekly allowance is use-it-or-lose-it, so the pick is the usable account
-whose week resets SOONEST: spend what expires first. Usable = not at a limit, at least 5%
-of the week left, 5-hour window not nearly spent. A week not started yet counts as 7d away.
-E.g. A 84% used, resets in 3d vs B 0% used, resets in 7d → A (its 16% would expire unused).
-It stays put unless the other week resets 6h+ sooner with 10%+ left.
+whose week resets SOONEST, and it is used UP: macsub stays on it until it hits a limit, then
+moves on, and goes back after a 5-hour limit resets if its week still ends first.
+E.g. A 97% used, resets in 10h vs B 0% used, resets in 7d → A until it is at its limit, then B.
+A usable account is only left for one whose week resets 6h+ sooner, with 10%+ of it left and
+a 5-hour window that isn't nearly spent. A week not started yet counts as 7d away.
 
 Watcher and running sessions: a swap makes running Claude Code sessions stop at their next
 request on "This session belongs to another account". So while any session runs, the
@@ -430,18 +432,27 @@ async function main(): Promise<number> {
       const payload = await readStdinJson(1_000);
       const error = typeof payload?.error === "string" ? payload.error : undefined;
       if (error !== undefined && error !== "rate_limit") return 0;
-      const r = await autoBest(vault, active, { trigger: "limit", timeoutMs: 8_000 });
-      if (!r.busy) await notify(...limitNotice(r));
+      const r = await autoBest(vault, active, {
+        trigger: "limit",
+        timeoutMs: 8_000,
+        planLimit: isPlanLimit(typeof payload?.last_assistant_message === "string" ? payload.last_assistant_message : undefined),
+      });
+      if (!r.busy && !r.alreadyMoved) await notify(...limitNotice(r));
       return 0;
     }
 
     case "statusline": {
       try {
         const p = pathsFor();
-        const [recs, activeName, cache] = await Promise.all([vault.list(), vault.activeAccount(), readUsageCache(p.usageCacheFile)]);
+        const [recs, activeName, cache, limits] = await Promise.all([
+          vault.list(),
+          vault.activeAccount(),
+          readUsageCache(p.usageCacheFile),
+          readLimits(limitsFileFor(p.usageCacheFile)),
+        ]);
         const names = recs.map((r) => r.name);
         const now = Date.now();
-        process.stdout.write(renderStatusline({ names, activeName, cache, now, color: !process.env.NO_COLOR }));
+        process.stdout.write(renderStatusline({ names, activeName, cache, limits: limits.until, now, color: !process.env.NO_COLOR }));
         if (names.length > 0 && needsRefresh(names, cache, now)) {
           await spawnBackgroundRefresh(join(p.macsubHome, ".usage-refresh"), now);
         }
@@ -545,6 +556,7 @@ async function main(): Promise<number> {
       } catch {
         /* fall through to the swap */
       }
+      await recordSwap(limitsFileFor(pathsFor().usageCacheFile), await vault.activeAccount(), name, Date.now());
       const result = await swap(vault, active, name, { detectSessions: detectLiveSessions });
       const pidWarnings = result.warnings.filter((w) => w.includes("(pid "));
       const otherWarnings = result.warnings.filter((w) => !w.includes("(pid "));
