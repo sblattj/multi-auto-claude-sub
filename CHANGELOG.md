@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.3.0 - 2026-12-06
+
+- An account is used up before macsub leaves it (#14). 0.2.0 picked the account
+  whose week resets soonest but left it at under 5% of the week, or with a
+  5-hour window under 25%, so the rest could expire: A 97% used, resetting in 10h, lost
+  to B 0% used, resetting in 165h. Now macsub stays on A until it is at a limit,
+  then moves to B, and goes back after a 5-hour limit resets if A's week still ends
+  first. Little left (under 10% of the week, or a nearly spent 5-hour window) only
+  stops a move *to* an account while a better one is usable.
+- `macsub on-limit` counts the refusal itself, even when the usage numbers still
+  show room. The account is blocked in `~/.macsub/limits.json` until its 5-hour
+  window (or spent per-model limit) resets, so the watcher doesn't move straight
+  back. Temporary 429s are not counted. It also waits for a check that is already
+  running, and uses the cached numbers when usage can't be read in time.
+- If the best account needs a login, the automatic commands try the next one.
+- The watcher's 30-minute wait between swaps no longer keeps the login on an
+  account that is at its limit.
+- README: what to expect when a session hits a limit. It does not carry on by
+  itself after the swap.
+- `macsub usage --json`: `rank.tier` is no longer `"low"` (such accounts are
+  `"ready"`), and an account with a recorded limit has `limitedUntil`.
+
 ## 0.2.0 - 2026-12-05
 
 - The best account is now the usable one whose week resets soonest (#13). The
