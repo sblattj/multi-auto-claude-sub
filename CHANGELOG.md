@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.1 - 2026-12-06
+
+- A missing weekly number no longer makes macsub leave the account in use (#15).
+  With alpha in use and no weekly number in its usage reply, 0.3.0 moved to beta at
+  98% used. Now only a real limit counts: the week at 100%, or a refused session.
+
 ## 0.3.0 - 2026-12-06
 
 - An account is used up before macsub leaves it (#14). 0.2.0 picked the account

@@ -292,8 +292,8 @@ ready, with at least 10% of its week left.
   deadline more than 6h sooner.
 - Current is blocked: the first account worth moving to, else the top of the order
   (a nearly spent one, then unknown usage, then the one that frees up first).
-- Current has unknown usage: the first worth moving to, else the top; no pick when
-  no account has usage data.
+- Current has unknown usage (no reading, or a reply without a weekly number): keep
+  it, as a missing number is not a limit; no pick when no account is ready.
 
 Example: A 97% used resetting in 10h, B 0% used resetting in 165h. On A: stay. A at
 100%, or refused: B.

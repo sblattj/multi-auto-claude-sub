@@ -100,7 +100,8 @@ function worthMovingTo(r: Ranked): boolean {
 
 /**
  * The account to use. A usable current account is only left for one worth
- * moving to whose week resets more than STICKY_RESET_MS sooner. A blocked one
+ * moving to whose week resets more than STICKY_RESET_MS sooner. One whose usage
+ * is unknown is kept: a missing number is not a limit. A blocked one
  * is left for the first account worth moving to, else for any usable one, else
  * for one whose usage is unknown, else for whichever frees up first. undefined
  * when no account has usage data.
@@ -111,6 +112,7 @@ export function pickBest(ranked: Ranked[], currentName: string | null): Ranked |
   if (!top || (top.tier === "unknown" && cur?.tier !== "blocked")) return undefined;
   if (!cur) return top;
   const target = ranked.find(worthMovingTo);
-  if (cur.tier !== "ready") return target ?? top;
+  if (cur.tier === "blocked") return target ?? top;
+  if (cur.tier === "unknown") return cur;
   return target && (cur.deadline ?? Infinity) - (target.deadline ?? Infinity) > STICKY_RESET_MS ? target : cur;
 }

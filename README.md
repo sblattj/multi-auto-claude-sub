@@ -187,6 +187,8 @@ A swap interrupts running sessions, so macsub doesn't swap for little:
 - A usable account is only left for one whose week resets more than 6 hours sooner.
 - It doesn't move *to* an account with under 10% of its week left while a better
   one is usable. That is never a reason to *leave* one.
+- If the current account's weekly number is missing, macsub stays on it. Only a real
+  limit (100% of the week, or a refused session) counts as one.
 - If every account is at a limit, the one that frees up first wins.
 
 `macsub best` swaps to the pick; `macsub mode best` makes a bare `macsub swap` do

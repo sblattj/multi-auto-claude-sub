@@ -295,3 +295,23 @@ test("on-limit: a temporary 429 is not a spent account", async (t) => {
   assert.equal(next.action, "kept");
   assert.deepEqual(s.calls, []);
 });
+
+test("a usage reply without a weekly number does not move the login; a refused session does", async (t) => {
+  const { env } = await home(t);
+  const vault = new FakeVault([rec("A"), rec("B")], "A");
+  const b = usageFetch({ [tok("B")]: [98, 2 * DAY] });
+  const f = {
+    fetch: (async (url, init) =>
+      init.headers.authorization === `Bearer ${tok("A")}` ? new Response("{}", { status: 200 }) : b.fetch(url, init)) as FetchImpl,
+  };
+  const s = swapSpy(vault);
+  for (const trigger of ["auto", "watch"] as const) {
+    const r = await autoBest(vault, new FakeActive(), { trigger, ...opts(env, f, s) });
+    assert.deepEqual([r.action, r.reason], ["kept", "A is best (usage unknown)"], trigger);
+  }
+  const throttled = await autoBest(vault, new FakeActive(), { trigger: "limit", planLimit: false, ...opts(env, f, s) });
+  assert.equal(throttled.action, "kept", "a temporary 429");
+  assert.deepEqual(s.calls, []);
+  const hit = await autoBest(vault, new FakeActive(), { trigger: "limit", ...opts(env, f, s) });
+  assert.deepEqual([hit.action, hit.to], ["swapped", "B"]);
+});

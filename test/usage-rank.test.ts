@@ -101,6 +101,20 @@ test("at a limit, an account with unknown usage is worth a try; otherwise it is 
   assert.equal(pickBest(rankAccounts([acct("A", w(99, DAY)), U], NOW), "A")!.name, "A");
 });
 
+// Made-up accounts. A is working, but its usage reply has no weekly number. B: 98% used, resets in 2 days.
+// 0.3.0 left A for B's last 2%.
+test("a missing weekly number is never a reason to leave the current account", () => {
+  const noWeek: Candidate = { name: "A", usage: { fetchedAt: NOW, scoped: [] } };
+  for (const A of [noWeek, acct("A")]) {
+    for (const B of [acct("B", w(98, 2 * DAY)), acct("B", w(10, DAY))]) {
+      assert.equal(pickBest(rankAccounts([A, B], NOW), "A")!.name, "A");
+    }
+    // a refused session still is
+    const refused = { ...A, limitedUntil: NOW + HOUR };
+    assert.equal(pickBest(rankAccounts([refused, acct("B", w(98, 2 * DAY))], NOW), "A")!.name, "B");
+  }
+});
+
 test("an account whose week has not started is used last, so its clock starts late", () => {
   assert.deepEqual(names([acct("A", w(0, null)), acct("B", w(70, 6 * DAY))]), ["B", "A"]);
 });
