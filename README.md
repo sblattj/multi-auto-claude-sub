@@ -167,8 +167,10 @@ percentage; readings marked `*` come from the last cached snapshot
 (`~/.macsub/usage.json`) because the account's access token had expired.
 
 Weekly allowance is use-it-or-lose-it, so **best** is the usable account whose
-week resets **soonest**, and macsub uses it **up**: it stays there until the
-account is at a limit, however little is left, and only then moves on.
+week resets **soonest**. In the last 24 hours before that reset macsub uses it
+**up**: it stays there until the account is at a limit, however little is left.
+Earlier than that it leaves once under 5% of the week is left, if another account has
+at least 10% left, so running sessions can move before they hit the limit.
 A week that hasn't started yet counts as 7 days away.
 
 Worked example (made-up accounts, alpha is the current one):
@@ -177,16 +179,22 @@ Worked example (made-up accounts, alpha is the current one):
 |---|---|---|
 | 84% of the week used, resets in 3d | 0%, resets in 6d 21h | **alpha**: its 16% is gone in 3 days if unused |
 | 97% used, resets in 10h | 0%, resets in 6d 21h | **alpha**: 3% is still worth using up |
+| 97% used, resets in 3d | 0%, resets in 6d 21h | **beta**: moving now is smoother than stopping at the limit |
+| 97% used, resets in 3d | 92% used, resets in 6d 21h | **alpha**: beta has too little left to be worth a swap |
 | 100% of the week used | 0%, resets in 6d 21h | **beta** |
 
-(0.2.0 left alpha once under 5% of its week was left. Claude plans no longer have a
-5-hour limit, so macsub doesn't look at one.)
+(Claude plans no longer have a 5-hour limit, so macsub doesn't look at one.)
 
 A swap interrupts running sessions, so macsub doesn't swap for little:
 
-- A usable account is only left for one whose week resets more than 6 hours sooner.
+- A usable account is only left for one whose week resets more than 6 hours sooner,
+  or when it is nearly spent as described above.
+- The automatic checks leave a nearly spent account early only when no Claude Code
+  session is running or the move is already approved (see below), even with
+  `--live always`. Otherwise they wait, and move at the limit.
 - It doesn't move *to* an account with under 10% of its week left while a better
-  one is usable. That is never a reason to *leave* one.
+  one is usable. So it doesn't go back to an account it left early, unless the others
+  are at their limit or that account's new week has started.
 - If the current account's weekly number is missing, macsub stays on it. Only a real
   limit (100% of the week, or a refused session) counts as one.
 - If every account is at a limit, the one that frees up first wins.
@@ -234,9 +242,10 @@ claude() {
 **When a session hits a limit.** Claude Code runs `StopFailure` hooks when a turn
 ends on an API error; `macsub on-limit` reads the hook payload, acts only on
 `rate_limit`, swaps to the best account and posts a desktop notification (macOS)
-saying where it went and to resume with `claude --continue`. Since accounts are
-used up, hitting a limit is the normal moment to move, so set this hook up if you
-use any of the automation here. In `~/.claude/settings.json`:
+saying where it went and to resume with `claude --continue`. An account can still
+reach its limit (in its last 24 hours, or when an early move had to wait), so set
+this hook up if you use any of the automation here. A temporary 429 on an account
+that is only nearly spent doesn't make it move. In `~/.claude/settings.json`:
 
 ```json
 {
@@ -294,7 +303,8 @@ output to your status line script, or use it as the whole status line:
 **In the background: `macsub watch`.** `macsub watch start` installs a launchd
 agent (`~/Library/LaunchAgents/io.github.sblattj.macsub.watch.plist`) that runs
 `macsub watch run` every 10 minutes (`--every`, at least 2m) and moves to the best
-account: to one whose week now resets sooner, or off one that is at its limit.
+account: to one whose week now resets sooner, off one with under 5% left more than
+24 hours before its reset, or off one that is at its limit.
 While Claude Code sessions are running
 (`~/.claude/sessions/<pid>.json` with a live pid) it follows `--live`:
 
@@ -302,7 +312,7 @@ While Claude Code sessions are running
 |---|---|---|
 | `approved` (default) | yes | swaps only when every other account's move to the pick was already approved with "Continue, and don't ask again"; otherwise waits |
 | `defer` | yes | waits until no session is running |
-| `always` | yes | swaps; running sessions ask |
+| `always` | yes | swaps; running sessions ask. To leave an account that is only nearly spent, it acts like `approved` |
 | any | no | swaps |
 
 It also waits if it can't read the sessions folder, and after a swap it makes no

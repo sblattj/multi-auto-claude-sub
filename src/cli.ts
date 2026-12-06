@@ -86,17 +86,20 @@ Usage:
 Exit codes: 0 ok · 2 warnings only · 1 failure
 
 Best account: weekly allowance is use-it-or-lose-it, so the pick is the usable account
-whose week resets SOONEST, and it is used UP: macsub stays on it until it hits a limit, and
-only then moves on.
+whose week resets SOONEST. Within 24h of that reset it is used UP: macsub stays until it hits
+a limit. Earlier than that, macsub leaves once under 5% is left.
 E.g. A 97% used, resets in 10h vs B 0% used, resets in 7d → A until it is at its limit, then B.
-A usable account is only left for one whose week resets 6h+ sooner, with 10%+ of it left.
+A 97% used, resets in 3d vs B 0% used, resets in 7d → B.
+Otherwise a usable account is only left for one whose week resets 6h+ sooner. Either way the
+other account needs 10%+ of its week left.
 A week not started yet counts as 7d away.
 
 Watcher and running sessions: a swap makes running Claude Code sessions stop at their next
 request on "This session belongs to another account". So while any session runs, the
 watcher waits (--live defer), or swaps only once every account's move to the target was
 approved with "Continue, and don't ask again" in Claude Code (--live approved, the default),
-or swaps anyway (--live always). Log: ~/.macsub/auto.log
+or swaps anyway (--live always; leaving an account that is only nearly spent still needs the
+approval). Log: ~/.macsub/auto.log
 
 Auto-login ladder: valid token → refresh token → saved claude.ai web session (headless)
 → CDP browser agent in a background tab (needs Chrome with --remote-debugging-port; see
@@ -506,11 +509,11 @@ async function main(): Promise<number> {
           maxAgeMs: parseDuration(values["max-age"] ?? "5m"),
           timeoutMs: values.timeout !== undefined ? parseDuration(values.timeout) : DEFAULT_AUTO_TIMEOUT_MS,
           // other sessions already running would stall on a swap: same policy as the watcher
-          gate: async ({ to, recs }) => {
+          gate: async ({ to, recs, early }) => {
             const w = await import("./watch.js");
             const live = values.live ?? (await w.readWatchConfig()).live ?? w.DEFAULT_LIVE_POLICY;
             const policy = w.LIVE_POLICIES.includes(live as LivePolicyName) ? (live as LivePolicyName) : w.DEFAULT_LIVE_POLICY;
-            return w.sessionGate(process.env, policy, { to, recs });
+            return w.sessionGate(process.env, policy, { to, recs, early });
           },
         });
         if (r.action === "swapped") {

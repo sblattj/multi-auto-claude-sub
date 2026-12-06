@@ -285,18 +285,23 @@ without data; else `ready`. Deadline = the weekly reset (now + 7d when the week 
 not started). Order: tier (ready, unknown, blocked), then deadline ascending, then
 weekly % left descending, then name.
 
-Pick (`pickBest`): an account is used up before it is left. Worth moving to =
-ready, with at least 10% of its week left.
+Pick (`pickBest`): an account is used up in the last 24h before its reset, and left
+just before its limit when the reset is further away. Worth moving to = ready, with at
+least 10% of its week left. Nearly spent = ready, under 5% of its week left, deadline
+more than 24h away.
 
 - Current is ready: keep it, unless the first account worth moving to has a
-  deadline more than 6h sooner.
+  deadline more than 6h sooner, or current is nearly spent.
+- Early move (`isEarlyMove`) = current is nearly spent and the target's deadline is not
+  more than 6h sooner. Current still works, so this move never stops running sessions:
+  see the gate (§13) and on-limit (§12, step 5).
 - Current is blocked: the first account worth moving to, else the top of the order
   (a nearly spent one, then unknown usage, then the one that frees up first).
 - Current has unknown usage (no reading, or a reply without a weekly number): keep
   it, as a missing number is not a limit; no pick when no account is ready.
 
 Example: A 97% used resetting in 10h, B 0% used resetting in 165h. On A: stay. A at
-100%, or refused: B.
+100%, or refused: B. A 97% used resetting in 70h: B, as an early move.
 
 Why not % left ÷ hours (the rule up to 0.1.16): A 84% used resetting in 75.5h vs B
 0% used resetting in 165.5h scored A 0.21, B 0.60 and picked B, so A's 16% expired
@@ -320,7 +325,8 @@ unused. Earliest deadline picks A; B's week is still there after A resets.
 4. Live read: `collectUsage` with `refresh: false` (no token refreshes), abandoned
    after the timeout. Timeout: skipped, unless the cache and recorded limits say the
    current account is blocked; then they decide. No data: skipped.
-5. Best is current: kept.
+5. Best is current: kept. `on-limit` with an early move (§11; a temporary 429, so
+   nothing is blocked): kept, as it has no gate.
 5a. `gate` (watch, and `best --auto` with the §13 live-session check only, no
    dwell; policy `--live`, else watch config, else approved): a reason →
    `deferred`, nothing refreshed or swapped. `on-limit` has no gate.
@@ -394,8 +400,10 @@ So a swap can't be "new sessions only": every swap reaches running sessions.
   2. Scan `<configDir>/sessions/<pid>.json` for live pids (`kill(pid, 0)`, EPERM
      counts as alive). A missing folder is no sessions; any other read error:
      wait (fail closed).
-  3. No live session, or `always`: go. `defer`: wait. `approved`: go only if every
-     other vaulted account's move to the target is approved.
+  3. No live session, or `always`: go. `defer`: wait. `approved`, and `always` for an
+     early move (§11): go only if every other vaulted account's move to the target is
+     approved. Approvals are read from Claude Code's config, never written; a file
+     that can't be read approves nothing.
   4. `--dry-run`: wait with reason "dry run".
   A swap records `lastSwapAt`. A wait logs `deferred`. launchd never starts a
   second copy while one runs; `auto.lock` covers overlap with on-limit.

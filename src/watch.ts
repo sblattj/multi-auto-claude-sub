@@ -16,7 +16,8 @@
  *   approved (default): swap only if every other vaulted account's move to the
  *            target is already approved; otherwise defer and log
  *   defer:   never swap while a session is live
- *   always:  swap anyway (running sessions will ask)
+ *   always:  swap anyway (running sessions will ask), except to leave an account
+ *            early that still works: that needs approval as above
  * The on-limit hook has no such gate: the session that hit the limit has stopped.
  */
 import { execFile } from "node:child_process";
@@ -150,6 +151,9 @@ export interface GateInput {
   minDwellMs: number;
   /** the current account is at a limit and the target is not: don't wait out the dwell */
   leavingBlocked?: boolean;
+  /** the current account still works but is nearly spent (isEarlyMove): stopping
+   *  running sessions would be worse than waiting, so "always" acts as "approved" */
+  early?: boolean;
 }
 
 /** null = go ahead; otherwise why the watcher waits. */
@@ -160,14 +164,14 @@ export function watchGate(g: GateInput): string | null {
   }
   if (g.live.error) return `waiting: can't tell whether Claude Code sessions are running (${g.live.error})`;
   const n = g.live.pids.length;
-  if (n === 0 || g.policy === "always") return null;
+  if (n === 0 || (g.policy === "always" && !g.early)) return null;
   const sessions = `${n} Claude Code session${n === 1 ? " is" : "s are"} running`;
   if (g.policy === "defer") return `waiting: ${sessions} (live policy defer)`;
   const missing = unapprovedMoves(g.recs, g.to, g.approved);
   if (missing.length === 0) return null;
   return (
     `waiting: ${sessions} and moving them to ${g.to} isn't approved for ${missing.join(", ")} ` +
-    `(pick "Continue, and don't ask again" in Claude Code once per pair, or: macsub watch start --live always)`
+    `(pick "Continue, and don't ask again" in Claude Code once per pair${g.early ? "" : ", or: macsub watch start --live always"})`
   );
 }
 
@@ -176,7 +180,7 @@ export function watchGate(g: GateInput): string | null {
 export async function sessionGate(
   env: NodeJS.ProcessEnv,
   policy: LivePolicy,
-  move: { to: string; recs: AccountRecord[] },
+  move: { to: string; recs: AccountRecord[]; early?: boolean },
   alive?: (pid: number) => boolean,
 ): Promise<string | null> {
   return watchGate({
@@ -187,6 +191,7 @@ export async function sessionGate(
     approved: await readApprovedMoves(env),
     now: 0,
     minDwellMs: 0,
+    early: move.early === true,
   });
 }
 
@@ -218,7 +223,7 @@ export async function watchTick(vault: Vault, active: ActiveState, opts: TickOpt
     env,
     now,
     ...opts.auto,
-    gate: async ({ to, recs, leavingBlocked }) => {
+    gate: async ({ to, recs, leavingBlocked, early }) => {
       const why = watchGate({
         policy,
         live: await scanLiveSessions(env, opts.alive),
@@ -229,6 +234,7 @@ export async function watchTick(vault: Vault, active: ActiveState, opts: TickOpt
         ...(cfg.lastSwapAt !== undefined ? { lastSwapAt: cfg.lastSwapAt } : {}),
         minDwellMs: cfg.minDwellMs ?? DEFAULT_MIN_DWELL_MS,
         leavingBlocked,
+        early,
       });
       if (why !== null) return why;
       return opts.dryRun ? "dry run" : null;

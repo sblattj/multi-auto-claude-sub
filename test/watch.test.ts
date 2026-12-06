@@ -369,3 +369,47 @@ test("watch tick: the wait between swaps does not hold the login on a blocked ac
   await writeFile(join(both.env.MACSUB_HOME!, "usage.json"), JSON.stringify({ A: snap(100, DAY), B: snap(100, 5 * DAY) }));
   assert.equal((await both.tick()).action, "deferred");
 });
+
+test("watch tick: leaving a nearly spent account early never stops running sessions, even with --live always", async (t) => {
+  const nearlySpent = async (cfg: Record<string, unknown>) => {
+    const sc = await scene(t, { enabled: true, ...cfg });
+    const snap = (pct: number, resetIn: number) => ({ fetchedAt: NOW - 60_000, scoped: [], weekly: { pct, resetsAt: NOW + resetIn } });
+    await writeFile(join(sc.env.MACSUB_HOME!, "usage.json"), JSON.stringify({ A: snap(10, 6 * DAY), B: snap(97, 3 * DAY) }));
+    await sc.session(4242);
+    return sc;
+  };
+  for (const live of ["approved", "always"]) {
+    const sc = await nearlySpent({ live });
+    const r = await sc.tick({ live: [4242] });
+    assert.equal(r.action, "deferred", live);
+    assert.match(r.reason, /isn't approved for B/);
+    assert.doesNotMatch(r.reason, /--live always/);
+    assert.equal((await sc.tick({ live: [] })).action, "swapped", `${live}, no session`);
+    const ok = await nearlySpent({ live });
+    await ok.approve(["B", "A"]);
+    assert.equal((await ok.tick({ live: [4242] })).action, "swapped", `${live}, approved`);
+  }
+  const defer = await nearlySpent({ live: "defer" });
+  await defer.approve(["B", "A"]);
+  assert.equal((await defer.tick({ live: [4242] })).action, "deferred");
+  // the wait between swaps counts too
+  const recent = await nearlySpent({ live: "always", lastSwapAt: NOW - 10 * 60_000 });
+  await recent.approve(["B", "A"]);
+  assert.match((await recent.tick({ live: [4242] })).reason, /next swap allowed in 20m/);
+});
+
+test("best --auto gate (sessionGate): an early move needs approval even with --live always", async (t) => {
+  const sc = await scene(t);
+  await sc.session(4242);
+  const move = { to: "A", recs: await sc.vault.list() };
+  const alive = () => true;
+  assert.equal(await sessionGate(sc.env, "always", move, alive), null);
+  assert.match((await sessionGate(sc.env, "always", { ...move, early: true }, alive))!, /isn't approved for B/);
+  await sc.approve(["B", "A"]);
+  assert.equal(await sessionGate(sc.env, "always", { ...move, early: true }, alive), null);
+  // Claude Code's config can't be read: nothing counts as approved
+  await writeFile(join(sc.env.CLAUDE_CONFIG_DIR!, ".claude.json"), "{ not json");
+  assert.match((await sessionGate(sc.env, "always", { ...move, early: true }, alive))!, /isn't approved for B/);
+  await rm(join(sc.env.CLAUDE_CONFIG_DIR!, ".claude.json"));
+  assert.match((await sessionGate(sc.env, "always", { ...move, early: true }, alive))!, /isn't approved for B/);
+});

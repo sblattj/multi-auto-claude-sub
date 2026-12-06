@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.0 - 2026-12-06
+
+- macsub leaves a nearly spent account before its limit when the reset is days away
+  (#16). With alpha 97% used and resetting in 3 days, 0.3.1 stayed until a request was
+  refused, which stops running sessions. Now it moves once under 5% of the week is
+  left, if the reset is more than 24 hours away and another account has at least 10%
+  left. In the last 24 hours an account is still used up to its limit.
+- The automatic checks make that early move only when no Claude Code session is
+  running or the move is already approved in Claude Code, even with `--live always`.
+  Otherwise they wait, and move at the limit as before.
+- `macsub on-limit` doesn't make the early move on a temporary 429, as it doesn't check
+  for other running sessions.
+
 ## 0.3.1 - 2026-12-06
 
 - A missing weekly number no longer makes macsub leave the account in use (#15).

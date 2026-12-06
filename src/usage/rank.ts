@@ -12,12 +12,16 @@
  * Use A's last 16% before Tuesday, then B; B still has its whole week after.
  * (The old "% left per hour" score picked B: 0.60 vs 0.21, and A's 16% expired.)
  *
- * That account is used UP: macsub stays on it until it is at a limit, however
- * little is left, and only then moves on.
+ * In the last LEAVE_EARLY_BEFORE_MS before its reset that account is used UP:
+ * macsub stays on it until it is at a limit, however little is left. Earlier in
+ * the week it is left once under LEAVE_LEFT % remains, if another account is
+ * worth moving to: a session moved before the limit carries on (when the move is
+ * approved, see watch.ts), one that hits the limit stops.
  *
  * A swap interrupts running sessions, so it must not land on an account that
  * stops again at once: one with under SWITCH_MIN_LEFT % of its week left is
- * only moved to when nothing better is usable. That is never a reason to leave.
+ * only moved to when nothing better is usable. LEAVE_LEFT is lower than that, so
+ * an account that was left early is not moved back to.
  * A week that has not started yet counts as resetting a full week from now, so an account whose
  * clock is not running yet is used last and its clock starts as late as possible.
  */
@@ -29,6 +33,10 @@ const WEEK_MS = 168 * HOUR;
 export const STICKY_RESET_MS = 6 * HOUR;
 /** do not move to an account with less than this % of its week left if another is usable */
 export const SWITCH_MIN_LEFT = 10;
+/** leave an account with less than this % of its week left, before it hits the limit ... */
+export const LEAVE_LEFT = 5;
+/** ... unless its week resets within this time: then use it up */
+export const LEAVE_EARLY_BEFORE_MS = 24 * HOUR;
 
 export type Tier = "ready" | "unknown" | "blocked";
 
@@ -48,6 +56,8 @@ export interface Ranked {
   weeklyResetsAt?: number | null;
   /** epoch ms the unused weekly allowance expires (an unstarted week: now + 7d) */
   deadline?: number;
+  /** under LEAVE_LEFT % left and the reset is more than a day away: leave before the limit */
+  nearlySpent?: boolean;
   /** blocked accounts: when the limit that blocks them resets */
   availableAt?: number;
 }
@@ -73,7 +83,8 @@ export function rankOne(c: Candidate, now: number = Date.now()): Ranked {
   }
 
   const deadline = week.resetsAt === null ? now + WEEK_MS : week.resetsAt;
-  return { ...base, tier: "ready", deadline };
+  const nearlySpent = weeklyLeft < LEAVE_LEFT && deadline - now > LEAVE_EARLY_BEFORE_MS;
+  return { ...base, tier: "ready", deadline, ...(nearlySpent ? { nearlySpent } : {}) };
 }
 
 const TIER_ORDER: Record<Tier, number> = { ready: 0, unknown: 1, blocked: 2 };
@@ -98,9 +109,20 @@ function worthMovingTo(r: Ranked): boolean {
   return r.tier === "ready" && (r.weeklyLeft ?? 0) >= SWITCH_MIN_LEFT;
 }
 
+function resetsSooner(r: Ranked, cur: Ranked): boolean {
+  return (cur.deadline ?? Infinity) - (r.deadline ?? Infinity) > STICKY_RESET_MS;
+}
+
+/** The only reason to go from `cur` to `to` is that `cur` is nearly spent. It
+ *  still works, so this move can wait: it must not stop running sessions. */
+export function isEarlyMove(cur: Ranked | undefined, to: Ranked): boolean {
+  return cur?.nearlySpent === true && !resetsSooner(to, cur);
+}
+
 /**
  * The account to use. A usable current account is only left for one worth
- * moving to whose week resets more than STICKY_RESET_MS sooner. One whose usage
+ * moving to, if that one's week resets more than STICKY_RESET_MS sooner or the
+ * current one is nearly spent. One whose usage
  * is unknown is kept: a missing number is not a limit. A blocked one
  * is left for the first account worth moving to, else for any usable one, else
  * for one whose usage is unknown, else for whichever frees up first. undefined
@@ -114,5 +136,5 @@ export function pickBest(ranked: Ranked[], currentName: string | null): Ranked |
   const target = ranked.find(worthMovingTo);
   if (cur.tier === "blocked") return target ?? top;
   if (cur.tier === "unknown") return cur;
-  return target && (cur.deadline ?? Infinity) - (target.deadline ?? Infinity) > STICKY_RESET_MS ? target : cur;
+  return target && (cur.nearlySpent || resetsSooner(target, cur)) ? target : cur;
 }

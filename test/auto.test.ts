@@ -315,3 +315,21 @@ test("a usage reply without a weekly number does not move the login; a refused s
   const hit = await autoBest(vault, new FakeActive(), { trigger: "limit", ...opts(env, f, s) });
   assert.deepEqual([hit.action, hit.to], ["swapped", "B"]);
 });
+
+test("a temporary 429 on a nearly spent account is no reason for on-limit to move early", async (t) => {
+  const run = async (opts: { trigger: "limit" | "auto"; planLimit?: boolean }) => {
+    const h = await home(t);
+    const vault = new FakeVault([rec("A"), rec("B")], "A");
+    const u = usageFetch({ "sk-ant-fake-access-A": [97, 3 * DAY], "sk-ant-fake-access-B": [10, 6 * DAY] });
+    const s = swapSpy(vault);
+    const r = await autoBest(vault, new FakeActive(), { ...opts, env: h.env, fetchImpl: u.fetch, client: noRefresh, swapImpl: s.impl, now: () => NOW });
+    return { r, calls: s.calls };
+  };
+  // other sessions may be working: on-limit has no live-session check
+  const temporary = await run({ trigger: "limit", planLimit: false });
+  assert.equal(temporary.r.action, "kept");
+  assert.match(temporary.r.reason, /A still has 3% of weekly left/);
+  assert.deepEqual(temporary.calls, []);
+  assert.deepEqual((await run({ trigger: "limit" })).calls, ["B"]);
+  assert.deepEqual((await run({ trigger: "auto" })).calls, ["B"]);
+});

@@ -21,7 +21,7 @@ import { swap as realSwap } from "./swap/swap.js";
 import { acquireDirLock, LockTimeoutError } from "./swap/locks.js";
 import { collectUsage, readUsageCache, type AccountUsage } from "./usage/collect.js";
 import { limitsFileFor, readLimits, recordLimit, recordSwap } from "./usage/limits.js";
-import { pickBest, rankAccounts, rankOne, type Candidate, type Ranked } from "./usage/rank.js";
+import { isEarlyMove, pickBest, rankAccounts, rankOne, type Candidate, type Ranked } from "./usage/rank.js";
 import { describeRank } from "./usage/format.js";
 import { describeError } from "./util/net.js";
 
@@ -49,7 +49,7 @@ export interface AutoOptions {
   detectSessions?: () => Promise<string[]>;
   /** last say before the target is refreshed and installed: return a reason
    *  to defer (nothing changes, action "deferred"), or null to go ahead */
-  gate?: (move: { from: string | null; to: string; recs: AccountRecord[]; leavingBlocked: boolean }) => Promise<string | null>;
+  gate?: (move: { from: string | null; to: string; recs: AccountRecord[]; leavingBlocked: boolean; early: boolean }) => Promise<string | null>;
 }
 
 export type AutoAction = "kept" | "swapped" | "skipped" | "deferred";
@@ -173,7 +173,8 @@ async function decideAndSwap(
     }
     const t = now();
     let ranked = rankAccounts(usages, t);
-    const curBlocked = ranked.find((r) => r.name === from)?.tier === "blocked";
+    const cur = ranked.find((r) => r.name === from);
+    const curBlocked = cur?.tier === "blocked";
     /** better accounts that could not be installed, best first */
     const dead: { name: string; detail: string }[] = [];
     const needLogin = () =>
@@ -188,8 +189,14 @@ async function decideAndSwap(
         return { action: "kept", from, reason: `${best.name} is best (${describeRank(best, t)})`, ...(moved ? { alreadyMoved: true } : {}) };
       }
 
+      const early = isEarlyMove(cur, best);
+      // a temporary 429: `from` still works, and on-limit does not check for other running sessions
+      if (early && opts.trigger === "limit") {
+        return { action: "kept", from, reason: `${from} still has ${describeRank(cur!, t)}` };
+      }
+
       if (opts.gate) {
-        const why = await opts.gate({ from, to: best.name, recs, leavingBlocked: curBlocked && best.tier !== "blocked" });
+        const why = await opts.gate({ from, to: best.name, recs, leavingBlocked: curBlocked && best.tier !== "blocked", early });
         if (why !== null) return { action: "deferred", from, to: best.name, reason: `${best.name} is best (${describeRank(best, t)}) but ${why}` };
       }
 

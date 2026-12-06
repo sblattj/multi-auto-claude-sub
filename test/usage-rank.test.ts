@@ -49,8 +49,59 @@ test("use it up: the sooner-resetting account is kept until it hits a limit", ()
     assert.equal(pickBest(rankAccounts([acct("A", w(used, 10 * HOUR)), B], NOW), "A")!.name, "A", `${used}% used`);
   }
   assert.equal(pickBest(rankAccounts([acct("A", w(100, 10 * HOUR)), B], NOW), "A")!.name, "B");
-  // the same with the reset days away
-  assert.equal(pickBest(rankAccounts([acct("A", w(97, 70 * HOUR)), B], NOW), "A")!.name, "A");
+});
+
+// Made-up accounts. With the reset days away, the last few % are not worth a limit stop: a swap
+// before the limit lets running sessions carry on.
+test("more than a day before its reset, an account is left once under 5% of its week is left", () => {
+  const B = acct("B", w(20, 6 * DAY));
+  const pick = (used: number, resetsIn: number, b = B) => pickBest(rankAccounts([acct("A", w(used, resetsIn)), b], NOW), "A")!.name;
+  assert.equal(pick(94, 3 * DAY), "A");
+  assert.equal(pick(95, 3 * DAY), "A"); // exactly 5% left
+  assert.equal(pick(96, 3 * DAY), "B");
+  // the last 24h: use it up
+  assert.equal(pick(96, DAY + 60_000), "B");
+  assert.equal(pick(96, DAY), "A");
+  assert.equal(pick(99.9, HOUR), "A");
+  // also when the other week resets later or has not started
+  assert.equal(pick(96, 3 * DAY, acct("B", w(0, null))), "B");
+});
+
+test("nearly spent, but the other account has too little left or is unknown: stay until the limit", () => {
+  const A = acct("A", w(97, 3 * DAY));
+  for (const B of [acct("B", w(91, 5 * DAY)), acct("B", w(97, 5 * DAY)), acct("B", w(97, 2 * DAY)), acct("B", w(100, 5 * DAY)), acct("B")]) {
+    assert.equal(pickBest(rankAccounts([A, B], NOW), "A")!.name, "A");
+  }
+  assert.equal(pickBest(rankAccounts([A, acct("B", w(90, 5 * DAY))], NOW), "A")!.name, "B");
+  // both past 95%: each stays put until it is at its limit, then the other's rest is used
+  const B = acct("B", w(98, 5 * DAY));
+  assert.equal(pickBest(rankAccounts([A, B], NOW), "B")!.name, "B");
+  assert.equal(pickBest(rankAccounts([acct("A", w(100, 3 * DAY)), B], NOW), "A")!.name, "B");
+});
+
+test("no swapping back and forth: a steady week moves at most once per account, plus the last rests", () => {
+  for (const offset of [1, 12, 30, 60, 100, 160]) {
+    for (const perHour of [1, 2, 4, 8]) {
+      const left = { A: 100, B: 100 };
+      const resets = { A: NOW + 3 * DAY, B: NOW + 3 * DAY + offset * HOUR };
+      let cur: "A" | "B" = "A";
+      const swaps: string[] = [];
+      for (let t = NOW; t < NOW + 3 * DAY; t += 10 * 60_000) {
+        const cand = (n: "A" | "B"): Candidate => ({
+          name: n,
+          usage: { fetchedAt: t, scoped: [], weekly: { pct: Math.round(100 - left[n]), resetsAt: resets[n] } },
+        });
+        const best = pickBest(rankAccounts([cand("A"), cand("B")], t), cur)!.name as "A" | "B";
+        if (best !== cur && rankOne(cand(best), t).tier !== "blocked") {
+          swaps.push(`${cur}>${best}`);
+          cur = best;
+        }
+        left[cur] = Math.max(0, left[cur] - perHour / 6);
+      }
+      // A>B when A is nearly spent; B>A and A>B only to use up the rests
+      assert.ok(swaps.length <= 3, `offset ${offset}h, ${perHour}%/h: ${swaps.join(" ")}`);
+    }
+  }
 });
 
 // Claude plans no longer have a 5-hour limit; a cache written by an older macsub can still hold one.
