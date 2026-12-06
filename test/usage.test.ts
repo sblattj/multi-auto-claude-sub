@@ -41,10 +41,10 @@ const LIVE_BODY = {
   },
 };
 
-test("parseUsage: real payload → session, weekly, per-model weekly, extra usage", () => {
+test("parseUsage: real payload → weekly, per-model weekly, extra usage", () => {
   const u = parseUsage(LIVE_BODY, NOW);
   assert.equal(u.fetchedAt, NOW);
-  assert.deepEqual(u.session, { pct: 11, resetsAt: Date.parse("2026-09-24T18:39:59.666564+00:00") });
+  assert.equal("session" in u, false, "five_hour is not a limit any more");
   assert.deepEqual(u.weekly, { pct: 32, resetsAt: Date.parse("2026-09-29T20:59:59.666585+00:00") });
   assert.deepEqual(u.scoped, [{ label: "Fable", pct: 1, resetsAt: Date.parse("2026-09-29T20:59:59.666736+00:00") }]);
   assert.deepEqual(u.extra, { enabled: true, usedMinor: 0, limitMinor: 4000, currency: "USD", exponent: 2 });
@@ -54,7 +54,6 @@ test("parseUsage: falls back to limits[] and legacy per-model keys", () => {
   const u = parseUsage(
     {
       limits: [
-        { kind: "session", percent: 40, resets_at: "2026-09-24T18:00:00Z" },
         { kind: "weekly_all", percent: 70, resets_at: null },
       ],
       seven_day_opus: { utilization: 55, resets_at: "2026-09-26T00:00:00Z" },
@@ -62,7 +61,6 @@ test("parseUsage: falls back to limits[] and legacy per-model keys", () => {
     },
     NOW,
   );
-  assert.deepEqual(u.session, { pct: 40, resetsAt: Date.parse("2026-09-24T18:00:00Z") });
   assert.deepEqual(u.weekly, { pct: 70, resetsAt: null });
   assert.deepEqual(u.scoped, [{ label: "Opus", pct: 55, resetsAt: Date.parse("2026-09-26T00:00:00Z") }]);
   assert.deepEqual(u.extra, { enabled: false, usedMinor: 120, limitMinor: null, currency: "USD", exponent: 2 });

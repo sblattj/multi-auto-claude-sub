@@ -211,7 +211,7 @@ after; React inputs may need a `change` event dispatched via evaluate.
 
 ```
 macsub add <name> [--capture-web]   # vault current login (re-vault if name exists: merged, the saved web session and other fields kept unless the name held another account); --capture-web pulls claude.ai sessionKey via CDP if a debug port is live
-macsub ls                           # table: name, email, access-exp, refresh-exp, web-session, 5h %, weekly % (live if the access token is valid, else cached; never refreshes)
+macsub ls                           # table: name, email, access-exp, refresh-exp, web-session, weekly % (live if the access token is valid, else cached; never refreshes)
 macsub usage [--json]               # §11: live usage per account (refreshes expired tokens, L1 only) + best pick
 macsub current                      # active account + live oauthAccount email
 macsub swap [name] [--best|--toggle]  # alias: use. No name: swapMode (default toggle). --best / `macsub best`: §11 pick, then §4 + §5
@@ -270,24 +270,23 @@ click). Novelty check: no existing tool combines vault swap + auto re-login.
 
 Source: `GET https://api.anthropic.com/api/oauth/usage` with `Authorization: Bearer
 <access token>` and `anthropic-beta: oauth-2025-04-20`, the endpoint Claude Code's
-`/usage` reads. Used fields: `five_hour` / `seven_day` `{utilization 0-100,
-resets_at ISO | null}` (fallback: `limits[]` kinds `session` / `weekly_all`),
+`/usage` reads. Used fields: `seven_day` `{utilization 0-100,
+resets_at ISO | null}` (fallback: `limits[]` kind `weekly_all`),
 `limits[]` kind `weekly_scoped` (`scope.model.display_name`), `spend` /
-`extra_usage`. Token per account: the live login for the active account when its
-email matches and it is fresh (running sessions rotate it), else the vault copy,
+`extra_usage`. `five_hour` is ignored: plans no longer have a 5-hour limit.
+Token per account: the live login for the active account when its email matches and it is fresh (running sessions rotate it), else the vault copy,
 else (only when refreshing is allowed) `refreshAccount` (L1, never a browser).
 Failed live reads fall back to `usage.json`, marked cached.
 
 Ranking (`src/usage/rank.ts`), earliest deadline first: windows whose reset
-passed count as empty. Tier `blocked` if the weekly or 5h window is at ≥100% or a
+passed count as empty. Tier `blocked` if the week is at ≥100% or a
 recorded limit (§12) has not expired (sorted by when it frees up); `unknown`
 without data; else `ready`. Deadline = the weekly reset (now + 7d when the week has
 not started). Order: tier (ready, unknown, blocked), then deadline ascending, then
 weekly % left descending, then name.
 
 Pick (`pickBest`): an account is used up before it is left. Worth moving to =
-ready, at least 10% of its week left, and not tired (5h window under 25% left and
-not resetting within 30 min).
+ready, with at least 10% of its week left.
 
 - Current is ready: keep it, unless the first account worth moving to has a
   deadline more than 6h sooner.
@@ -297,7 +296,7 @@ not resetting within 30 min).
   no account has usage data.
 
 Example: A 97% used resetting in 10h, B 0% used resetting in 165h. On A: stay. A at
-100%, or refused: B. A's 5h window resets and it has 10%+ of its week left: back to A.
+100%, or refused: B.
 
 Why not % left ÷ hours (the rule up to 0.1.16): A 84% used resetting in 75.5h vs B
 0% used resetting in 165.5h scored A 0.21, B 0.60 and picked B, so A's 16% expired
@@ -339,8 +338,7 @@ skipped; neither command exits non-zero.
 
 Recorded limits (`src/usage/limits.ts`, `~/.macsub/limits.json`): `until` (account →
 epoch ms it counts as blocked to) and `lastSwap` `{from, to, at}` (automatic and
-manual swaps). `until` = the per-model reset when one is at ≥100% and the 5h window
-is under 90%; else the 5h reset; else now + 1h. Never the weekly reset: the usage
+manual swaps). `until` = the per-model reset when one is at ≥100%, else now + 1h. Never the weekly reset: the usage
 numbers show a spent week themselves. A limit reported within 2 min of a swap to the
 active account belongs to the account just left. Read by every ranking caller
 (`usage`, `best`, `autoBest`, `statusline`).
@@ -352,9 +350,8 @@ load" or "requires usage credits", is not recorded; the usage numbers alone deci
 notification` with title and body passed as argv (never interpolated), stderr
 off macOS.
 
-`statusline`: no TLS setup, no network, no keychain. Renders `5h/7d` then
-`name[*] session/weekly%` per account (windows past their reset show 0; color by
-the larger: ≥85 critical, ≥60 warning; dim past 30 min), `→ <best>` when §11 picks
+`statusline`: no TLS setup, no network, no keychain. Renders `7d` then
+`name[*] weekly%` per account (a week past its reset shows 0; color: ≥85 critical, ≥60 warning; dim past 30 min), `→ <best>` when §11 picks
 another account from the cache, `(<age> old)` past 30 min. When any snapshot is
 missing or older than 10 min, it spawns `usage --refresh-cache` detached, gated
 by the mtime of `~/.macsub/.usage-refresh` (created `wx`, so concurrent status

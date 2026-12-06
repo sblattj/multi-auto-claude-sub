@@ -15,10 +15,9 @@ async function file(t: TestContext): Promise<string> {
   t.after(() => rm(dir, { recursive: true, force: true }));
   return join(dir, "limits.json");
 }
-const snap = (session: [number, number] | null, scoped: [number, number][] = []): UsageSnapshot => ({
+const snap = (pct: number, resetIn: number, scoped: [number, number][] = []): UsageSnapshot => ({
   fetchedAt: NOW,
-  weekly: { pct: 50, resetsAt: NOW + 90 * HOUR },
-  ...(session ? { session: { pct: session[0], resetsAt: NOW + session[1] } } : {}),
+  weekly: { pct, resetsAt: NOW + resetIn },
   scoped: scoped.map(([pct, at]) => ({ label: "Model", pct, resetsAt: NOW + at })),
 });
 
@@ -32,16 +31,16 @@ test("isPlanLimit: spent limits count, throttles and credit prompts do not", () 
   ]) assert.equal(isPlanLimit(m), false, m);
 });
 
-test("recordLimit: until the 5-hour reset, else the spent per-model limit, else a fixed time", async (t) => {
+test("recordLimit: until the spent per-model limit resets, else a fixed time", async (t) => {
   const f = await file(t);
   const until = async (u?: UsageSnapshot) => {
     await recordLimit(f, "A", u ? { A: u } : {}, NOW);
     return (await readLimits(f)).until.A! - NOW;
   };
-  assert.equal(await until(snap([97, 2 * HOUR])), 2 * HOUR);
-  assert.equal(await until(snap([40, 2 * HOUR], [[100, 50 * HOUR]])), 50 * HOUR);
-  assert.equal(await until(snap([99, 2 * HOUR], [[100, 50 * HOUR]])), 2 * HOUR);
-  assert.equal(await until(snap([99, -HOUR])), LIMIT_FALLBACK_MS);
+  assert.equal(await until(snap(50, 90 * HOUR, [[100, 50 * HOUR]])), 50 * HOUR);
+  assert.equal(await until(snap(50, 90 * HOUR, [[99, 50 * HOUR]])), LIMIT_FALLBACK_MS);
+  assert.equal(await until(snap(50, 90 * HOUR, [[100, -HOUR]])), LIMIT_FALLBACK_MS);
+  assert.equal(await until(snap(99, 90 * HOUR)), LIMIT_FALLBACK_MS);
   assert.equal(await until(), LIMIT_FALLBACK_MS);
 });
 
@@ -61,7 +60,7 @@ test("recordLimit and recordSwap at the same time keep both", async (t) => {
 });
 
 test("status line: points away from an account with a recorded limit", () => {
-  const cache = { A: snap([97, 2 * HOUR]), B: { ...snap([0, 2 * HOUR]), weekly: { pct: 0, resetsAt: NOW + 160 * HOUR } } };
+  const cache = { A: snap(97, 10 * HOUR), B: snap(0, 160 * HOUR) };
   const line = (limits?: Record<string, number>) =>
     renderStatusline({ names: ["A", "B"], activeName: "A", cache, now: NOW, color: false, ...(limits ? { limits } : {}) });
   assert.doesNotMatch(line(), /\u2192/);

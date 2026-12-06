@@ -44,8 +44,8 @@ const HELP = `macsub — switch between multiple Claude Code subscription accoun
 Usage:
   macsub add <name> [--session-key <sk-ant-…>]   vault the CURRENT Claude Code login under <name>
   macsub ls                                      list vaulted accounts: token expiry + usage
-  macsub usage [--json]                          5-hour and weekly usage for every account, and
-                                                 which one is best to use right now
+  macsub usage [--json]                          weekly usage for every account, and which one
+                                                 is best to use right now
   macsub current                                 show the active account + live login email
                                                   (warns when env vars override auth)
   macsub swap [name]     (alias: use)            switch accounts; with no name: the mode's pick
@@ -86,11 +86,11 @@ Usage:
 Exit codes: 0 ok · 2 warnings only · 1 failure
 
 Best account: weekly allowance is use-it-or-lose-it, so the pick is the usable account
-whose week resets SOONEST, and it is used UP: macsub stays on it until it hits a limit, then
-moves on, and goes back after a 5-hour limit resets if its week still ends first.
+whose week resets SOONEST, and it is used UP: macsub stays on it until it hits a limit, and
+only then moves on.
 E.g. A 97% used, resets in 10h vs B 0% used, resets in 7d → A until it is at its limit, then B.
-A usable account is only left for one whose week resets 6h+ sooner, with 10%+ of it left and
-a 5-hour window that isn't nearly spent. A week not started yet counts as 7d away.
+A usable account is only left for one whose week resets 6h+ sooner, with 10%+ of it left.
+A week not started yet counts as 7d away.
 
 Watcher and running sessions: a swap makes running Claude Code sessions stop at their next
 request on "This session belongs to another account". So while any session runs, the
@@ -132,13 +132,10 @@ function accountRow(rec: AccountRecord, activeName: string | null): string[] {
   ];
 }
 
-/** "62%" / "90% (6d 23h)", "*" marking a cached reading */
-function usageCells(u: AccountUsage | undefined, now: number): string[] {
-  if (!u?.usage) return ["-", "-"];
-  const mark = u.cached ? "*" : "";
-  const pct = (p: number | undefined) => (p === undefined ? "-" : `${Math.round(p)}%${mark}`);
-  const week = u.usage.weekly;
-  return [pct(u.usage.session?.pct), week ? `${pct(week.pct)} (${fmtReset(week, now)})` : "-"];
+/** "90% (6d 23h)", "*" marking a cached reading */
+function weeklyCell(u: AccountUsage | undefined, now: number): string {
+  const week = u?.usage?.weekly;
+  return week ? `${Math.round(week.pct)}%${u.cached ? "*" : ""} (${fmtReset(week, now)})` : "-";
 }
 
 /** Why a reading is cached or missing, one line per affected account. */
@@ -152,21 +149,18 @@ function cachedFootnote(usages: AccountUsage[], now: number): string[] {
 
 function printUsageTable(usages: AccountUsage[], activeName: string | null, best: Ranked | undefined, now: number): void {
   const rows = usages.map((u) => {
-    const s = u.usage?.session;
     const w = u.usage?.weekly;
     const asOf = !u.usage ? "-" : u.cached ? `${fmtAge(now - u.usage.fetchedAt)}*` : "live";
     return [
       u.name === activeName ? `${u.name} *` : u.name,
       u.email,
-      fmtWindow(s),
-      fmtReset(s, now),
       fmtWindow(w),
       fmtReset(w, now),
       asOf,
       best?.name === u.name ? "← best" : "",
     ];
   });
-  printTable(rows, ["account", "email", "5h session", "resets", "weekly", "resets", "as of", ""]);
+  printTable(rows, ["account", "email", "weekly", "resets", "as of", ""]);
   for (const u of usages) {
     const details = u.usage ? fmtDetails(u.usage) : "";
     if (details) log.info(`${u.name}: ${details}`);
@@ -219,11 +213,10 @@ async function printSwapUsage(vault: Vault, active: ActiveState, name: string, p
     const usages = pick?.usages ?? (await collectUsage(vault, active, { refresh: false }));
     const now = Date.now();
     for (const u of usages) {
-      const s = u.usage?.session;
       const w = u.usage?.weekly;
       const mark = u.cached ? "*" : "";
       const text = u.usage
-        ? `5h ${s ? `${Math.round(s.pct)}%${mark} (resets ${fmtReset(s, now)})` : "-"} · weekly ${w ? `${Math.round(w.pct)}%${mark} (resets ${fmtReset(w, now)})` : "-"}`
+        ? `weekly ${w ? `${Math.round(w.pct)}%${mark} (resets ${fmtReset(w, now)})` : "-"}`
         : "usage unavailable";
       log.info(`${u.name === name ? "→" : " "} ${u.name}: ${text}`);
     }
@@ -388,8 +381,8 @@ async function main(): Promise<number> {
       const usages = await collectUsage(vault, active, { refresh: false }).catch((): AccountUsage[] => []);
       const byName = new Map(usages.map((u) => [u.name, u]));
       printTable(
-        recs.map((r) => [...accountRow(r, activeName), ...usageCells(byName.get(r.name), now)]),
-        [...ACCOUNT_HEADER, "5h", "weekly"],
+        recs.map((r) => [...accountRow(r, activeName), weeklyCell(byName.get(r.name), now)]),
+        [...ACCOUNT_HEADER, "weekly"],
       );
       for (const f of cachedFootnote(usages, now)) log.info(f);
       return 0;

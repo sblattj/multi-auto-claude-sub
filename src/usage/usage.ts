@@ -1,6 +1,6 @@
 /** Plan usage per account: the same /api/oauth/usage endpoint Claude Code's
- *  /usage screen reads (5-hour session window, weekly window, per-model weekly
- *  limits, extra-usage spend). */
+ *  /usage screen reads (weekly window, per-model weekly limits,
+ *  extra-usage spend). */
 import type { FetchImpl } from "../oauth/client.js";
 
 export const USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
@@ -30,8 +30,6 @@ export interface ExtraUsage {
 
 export interface UsageSnapshot {
   fetchedAt: number;
-  /** five_hour */
-  session?: UsageWindow;
   /** seven_day (all models) */
   weekly?: UsageWindow;
   /** weekly limits for a single model */
@@ -111,8 +109,6 @@ export function parseUsage(json: unknown, fetchedAt: number): UsageSnapshot {
   const limits = Array.isArray(json.limits) ? json.limits.filter(isObj) : [];
   const out: UsageSnapshot = { fetchedAt, scoped: [] };
 
-  const session = windowOf(json.five_hour) ?? limitWindow(limits, "session");
-  if (session) out.session = session;
   const weekly = windowOf(json.seven_day) ?? limitWindow(limits, "weekly_all");
   if (weekly) out.weekly = weekly;
 

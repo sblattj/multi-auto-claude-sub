@@ -3,9 +3,9 @@
  *
  * The usage numbers can lag behind a refusal, come from the cache, or miss a
  * per-model limit. A StopFailure hook is better evidence: the account was just
- * refused. It counts as blocked until its 5-hour window resets, or until the
- * per-model limit resets when that is the one that was spent. If it was the
- * weekly limit, the usage numbers say so themselves by then.
+ * refused. It counts as blocked until the per-model limit resets when that is
+ * the one that was spent, else for LIMIT_FALLBACK_MS. After that the usage
+ * numbers decide again.
  */
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -13,7 +13,7 @@ import { acquireDirLock } from "../swap/locks.js";
 import { writeFileAtomic } from "../vault/store.js";
 import type { UsageSnapshot } from "./usage.js";
 
-/** how long a limit counts when the 5-hour reset is not known */
+/** how long a limit counts when no spent per-model limit explains it */
 export const LIMIT_FALLBACK_MS = 60 * 60_000;
 /** a limit reported this soon after a swap belongs to the account just left */
 export const LATE_HOOK_MS = 2 * 60_000;
@@ -65,14 +65,8 @@ export function isPlanLimit(message: string | undefined): boolean {
 }
 
 function blockedUntil(u: UsageSnapshot | undefined, now: number): number {
-  const session = u?.session;
-  const reset = session?.resetsAt ?? null;
-  const sessionLive = reset !== null && reset > now;
-  if (!sessionLive || session!.pct < 90) {
-    const scoped = (u?.scoped ?? []).filter((l) => l.pct >= 100 && l.resetsAt !== null && l.resetsAt > now);
-    if (scoped.length > 0) return Math.min(...scoped.map((l) => l.resetsAt!));
-  }
-  return sessionLive ? reset : now + LIMIT_FALLBACK_MS;
+  const scoped = (u?.scoped ?? []).filter((l) => l.pct >= 100 && l.resetsAt !== null && l.resetsAt > now);
+  return scoped.length > 0 ? Math.min(...scoped.map((l) => l.resetsAt!)) : now + LIMIT_FALLBACK_MS;
 }
 
 /** Call before the swap, so a hook that fires during it is attributed right. */

@@ -7,9 +7,8 @@ const NOW = 1_800_000_000_000;
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 
-function acct(name: string, weekly?: UsageWindow, session?: UsageWindow): Candidate {
-  if (!weekly) return { name };
-  return { name, usage: { fetchedAt: NOW, scoped: [], weekly, ...(session ? { session } : {}) } };
+function acct(name: string, weekly?: UsageWindow): Candidate {
+  return weekly ? { name, usage: { fetchedAt: NOW, scoped: [], weekly } } : { name };
 }
 const w = (pct: number, resetsIn: number | null): UsageWindow => ({
   pct,
@@ -54,29 +53,29 @@ test("use it up: the sooner-resetting account is kept until it hits a limit", ()
   assert.equal(pickBest(rankAccounts([acct("A", w(97, 70 * HOUR)), B], NOW), "A")!.name, "A");
 });
 
-test("use it up: a nearly spent 5-hour window is run down, then left, then returned to", () => {
-  const B = acct("B", w(20, 6 * DAY), w(30, 3 * HOUR));
-  const pick = (a: Candidate, current: string) => pickBest(rankAccounts([a, B], NOW), current)!.name;
-  assert.equal(pick(acct("A", w(70, 2 * DAY), w(80, 3 * HOUR)), "A"), "A");
-  assert.equal(pick(acct("A", w(70, 2 * DAY), w(99, 3 * HOUR)), "A"), "A");
-  assert.equal(pick(acct("A", w(73, 2 * DAY), w(100, 3 * HOUR)), "A"), "B"); // at the limit: leave
-  assert.equal(pick(acct("A", w(73, 2 * DAY), w(100, 3 * HOUR)), "B"), "B"); // still at it: stay away
-  assert.equal(pick(acct("A", w(73, 2 * DAY), w(100, -1)), "B"), "A"); // window reset: back to A
+// Claude plans no longer have a 5-hour limit; a cache written by an older macsub can still hold one.
+test("a 5-hour window left in an old cache changes nothing", () => {
+  const old = (name: string, weekly: UsageWindow, pct: number): Candidate => {
+    const usage = { fetchedAt: NOW, scoped: [], weekly, session: { pct, resetsAt: NOW + 3 * HOUR } };
+    return { name, usage };
+  };
+  const B = acct("B", w(0, 6 * DAY));
+  for (const pct of [85, 100]) {
+    const A = old("A", w(40, DAY), pct);
+    assert.equal(rankOne(A, NOW).tier, "ready");
+    assert.equal(pickBest(rankAccounts([A, B], NOW), "A")!.name, "A");
+    assert.equal(pickBest(rankAccounts([A, B], NOW), "B")!.name, "A");
+  }
 });
 
 test("never moves onto an account that is nearly spent while a better one is usable", () => {
   const C = acct("C", w(40, 6 * DAY));
   const spentWeek = acct("A", w(95, DAY));
-  const spentSession = acct("A", w(40, DAY), w(85, 3 * HOUR));
-  const soonFresh = acct("A", w(40, DAY), w(85, 10 * 60_000));
   const pick = (a: Candidate, b: Candidate, current: string) => pickBest(rankAccounts([a, b, C], NOW), current)!.name;
   const usable = acct("B", w(50, 5 * DAY));
   const blocked = acct("B", w(100, 5 * DAY));
   assert.equal(pick(spentWeek, usable, "B"), "B");
-  assert.equal(pick(spentSession, usable, "B"), "B");
-  assert.equal(pick(soonFresh, usable, "B"), "A");
   assert.equal(pick(spentWeek, blocked, "B"), "C");
-  assert.equal(pick(spentSession, blocked, "B"), "C");
   // nothing better: a sliver still beats a blocked account
   assert.equal(pickBest(rankAccounts([spentWeek, blocked], NOW), "B")!.name, "A");
 });
@@ -87,7 +86,7 @@ test("a sliver at the top does not hide the next account whose week ends sooner"
 });
 
 test("a recorded limit blocks an account whose numbers still show room", () => {
-  const A: Candidate = { ...acct("A", w(60, DAY), w(97, 2 * HOUR)), limitedUntil: NOW + 2 * HOUR };
+  const A: Candidate = { ...acct("A", w(60, DAY)), limitedUntil: NOW + 2 * HOUR };
   const B = acct("B", w(10, 6 * DAY));
   assert.equal(rankOne(A, NOW).tier, "blocked");
   assert.equal(rankOne(A, NOW).availableAt, NOW + 2 * HOUR);
@@ -123,14 +122,13 @@ test("pickBest does not leave a usable account for a sliver under 10% left", () 
 
 test("accounts at a limit are skipped; with all blocked, soonest free comes first", () => {
   assert.deepEqual(names([acct("A", w(100, 2 * DAY)), acct("B", w(95, 6 * DAY))]), ["B", "A"]);
-  const sessionOut = acct("C", w(20, DAY), w(100, 2 * HOUR));
-  assert.equal(rankOne(sessionOut, NOW).tier, "blocked");
-  assert.equal(rankOne(sessionOut, NOW).availableAt, NOW + 2 * HOUR);
-  assert.deepEqual(names([acct("A", w(100, 2 * DAY)), sessionOut]), ["C", "A"]);
+  const C = acct("C", w(100, DAY));
+  assert.equal(rankOne(C, NOW).availableAt, NOW + DAY);
+  assert.deepEqual(names([acct("A", w(100, 2 * DAY)), C]), ["C", "A"]);
 });
 
 test("stale cached windows whose reset passed count as empty", () => {
-  const r = rankOne(acct("A", w(100, -HOUR), w(100, -HOUR)), NOW);
+  const r = rankOne(acct("A", w(100, -HOUR)), NOW);
   assert.equal(r.tier, "ready");
   assert.equal(r.weeklyLeft, 100);
 });

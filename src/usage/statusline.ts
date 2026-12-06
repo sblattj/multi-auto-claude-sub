@@ -1,6 +1,6 @@
 /**
- * Claude Code status line segment: every account's 5h/weekly usage from the
- * cache, e.g. "5h/7d alpha* 2/0% · beta 11/32%", plus "→ beta" when another
+ * Claude Code status line segment: every account's weekly usage from the
+ * cache, e.g. "7d alpha* 84% · beta 0%", plus "→ beta" when another
  * account is the better pick. Rendering never touches the network or the
  * keychain; a stale cache is refreshed by a detached background process.
  */
@@ -53,14 +53,13 @@ export function renderStatusline(inp: StatuslineInput): string {
       continue;
     }
     oldest = Math.min(oldest, u.fetchedAt);
-    const s = pctNow(u.session, inp.now);
     const w = pctNow(u.weekly, inp.now);
-    const text = `${s === undefined ? "?" : Math.round(s)}/${w === undefined ? "?" : Math.round(w)}%`;
-    const worst = Math.max(s ?? 0, w ?? 0);
-    const code = inp.now - u.fetchedAt > STALE_MS ? ANSI.dim : worst >= 85 ? ANSI.crit : worst >= 60 ? ANSI.warn : ANSI.ok;
+    const text = w === undefined ? "?" : `${Math.round(w)}%`;
+    const used = w ?? 0;
+    const code = inp.now - u.fetchedAt > STALE_MS ? ANSI.dim : used >= 85 ? ANSI.crit : used >= 60 ? ANSI.warn : ANSI.ok;
     parts.push(`${label} ${paint(code, text)}`);
   }
-  let out = `${paint(ANSI.label, "5h/7d")} ${parts.join(" · ")}`;
+  let out = `${paint(ANSI.label, "7d")} ${parts.join(" · ")}`;
   const ranked = rankAccounts(
     inp.names.map((name) => ({
       name,

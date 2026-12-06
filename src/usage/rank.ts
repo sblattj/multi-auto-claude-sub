@@ -13,24 +13,18 @@
  * (The old "% left per hour" score picked B: 0.60 vs 0.21, and A's 16% expired.)
  *
  * That account is used UP: macsub stays on it until it is at a limit, however
- * little is left, and only then moves on. After a 5-hour limit it goes back
- * once that window resets, as long as its week still ends first.
+ * little is left, and only then moves on.
  *
  * A swap interrupts running sessions, so it must not land on an account that
- * stops again at once: one with under SWITCH_MIN_LEFT % of its week left, or
- * with its 5-hour window nearly spent ("tired"), is only moved to when nothing
- * better is usable. Neither is ever a reason to leave. A week that has not
- * started yet counts as resetting a full week from now, so an account whose
+ * stops again at once: one with under SWITCH_MIN_LEFT % of its week left is
+ * only moved to when nothing better is usable. That is never a reason to leave.
+ * A week that has not started yet counts as resetting a full week from now, so an account whose
  * clock is not running yet is used last and its clock starts as late as possible.
  */
 import type { UsageSnapshot, UsageWindow } from "./usage.js";
 
 const HOUR = 3_600_000;
 const WEEK_MS = 168 * HOUR;
-/** a 5-hour window with at least this much left does not make an account tired */
-export const SESSION_COMFORT_LEFT = 25;
-/** a 5-hour window resetting this soon counts as fresh */
-const SESSION_RESET_SOON_MS = 30 * 60_000;
 /** stay on the current account unless another's week resets this much sooner */
 export const STICKY_RESET_MS = 6 * HOUR;
 /** do not move to an account with less than this % of its week left if another is usable */
@@ -54,8 +48,6 @@ export interface Ranked {
   weeklyResetsAt?: number | null;
   /** epoch ms the unused weekly allowance expires (an unstarted week: now + 7d) */
   deadline?: number;
-  /** 5-hour window nearly spent and not about to reset */
-  tired?: boolean;
   /** blocked accounts: when the limit that blocks them resets */
   availableAt?: number;
 }
@@ -72,24 +64,16 @@ export function rankOne(c: Candidate, now: number = Date.now()): Ranked {
   if (!c.usage || !week) {
     return limited.length > 0 ? { name: c.name, tier: "blocked", availableAt: limited[0]! } : { name: c.name, tier: "unknown" };
   }
-  const session = current(c.usage.session, now);
   const weeklyLeft = Math.max(0, 100 - week.pct);
   const base = { name: c.name, weeklyLeft, weeklyResetsAt: week.resetsAt };
 
-  const blockedUntil = [week, session]
-    .filter((w): w is UsageWindow => w !== undefined && w.pct >= 100 && w.resetsAt !== null)
-    .map((w) => w.resetsAt!)
-    .concat(limited);
+  const blockedUntil = week.pct >= 100 && week.resetsAt !== null ? [week.resetsAt, ...limited] : limited;
   if (blockedUntil.length > 0) {
     return { ...base, tier: "blocked", availableAt: Math.max(...blockedUntil) };
   }
 
   const deadline = week.resetsAt === null ? now + WEEK_MS : week.resetsAt;
-  const tired =
-    session !== undefined &&
-    100 - session.pct < SESSION_COMFORT_LEFT &&
-    !(session.resetsAt !== null && session.resetsAt - now <= SESSION_RESET_SOON_MS);
-  return { ...base, tier: "ready", deadline, tired };
+  return { ...base, tier: "ready", deadline };
 }
 
 const TIER_ORDER: Record<Tier, number> = { ready: 0, unknown: 1, blocked: 2 };
@@ -111,7 +95,7 @@ export function rankAccounts(cands: Candidate[], now: number = Date.now()): Rank
 
 /** Enough left that a swap to it is worth interrupting sessions for. */
 function worthMovingTo(r: Ranked): boolean {
-  return r.tier === "ready" && (r.weeklyLeft ?? 0) >= SWITCH_MIN_LEFT && !r.tired;
+  return r.tier === "ready" && (r.weeklyLeft ?? 0) >= SWITCH_MIN_LEFT;
 }
 
 /**

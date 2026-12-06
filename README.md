@@ -13,7 +13,7 @@ macsub add personal        # vault the account you're logged into right now
 macsub add work
 macsub swap work           # switch Claude Code accounts; auto-heals expired tokens
 macsub swap                # two accounts vaulted? bare swap toggles to the other one
-macsub ls                  # every account: token expiry plus 5h and weekly usage
+macsub ls                  # every account: token expiry plus weekly usage
 macsub usage               # usage bars for every account, and which one to use now
 macsub best                # swap to the usable account whose week resets soonest
 macsub watch start         # keep moving to the best account in the background
@@ -86,7 +86,7 @@ macsub add <name> [--session-key <sk-ant-…>]   vault the current login (an exi
 macsub ls | rm <name> | rename <old> <new>
 macsub current                                  active account + live login email
                                                 (warns when env vars override auth)
-macsub usage [--json]                          5h + weekly usage per account, and the best pick
+macsub usage [--json]                          weekly usage per account, and the best pick
 macsub swap [name] [--best | --toggle]         (alias: use; `macsub best` = swap --best)
 macsub mode [toggle|best]                      what a bare `macsub swap` does (default toggle)
 macsub best --auto [--max-age 5m] [--timeout 4s]  unattended best swap (for a `claude` launcher)
@@ -94,7 +94,7 @@ macsub on-limit                                Claude Code StopFailure hook: swa
 macsub watch start [--every 10m] [--live approved|defer|always] [--min-dwell 30m] [--dry-run]
                                                background watcher (launchd agent): move to the best account
 macsub watch stop | status [--lines 10] | run [--dry-run]
-macsub statusline                              status-line segment: every account's 5h/7d from the cache
+macsub statusline                              status-line segment: every account's week from the cache
 macsub refresh [name]
 macsub login <name> [--store-password] [--timeout 10m] [--force-browser] [--no-install]  force the re-login ladder
 macsub doctor                                  paths, keychain, locks, Chrome port, env overrides
@@ -161,15 +161,14 @@ runs Claude Code on the vault account.
 ## Usage and the best account
 
 `macsub usage` reads the same numbers as Claude Code's `/usage` screen for every
-vaulted account (5-hour session window, weekly window, per-model weekly limits,
-extra-usage spend) and marks the best one to use right now. `macsub ls` shows the
-same 5h and weekly percentages; readings marked `*` come from the last cached
-snapshot (`~/.macsub/usage.json`) because the account's access token had expired.
+vaulted account (weekly window, per-model weekly limits, extra-usage spend) and
+marks the best one to use right now. `macsub ls` shows the same weekly
+percentage; readings marked `*` come from the last cached snapshot
+(`~/.macsub/usage.json`) because the account's access token had expired.
 
 Weekly allowance is use-it-or-lose-it, so **best** is the usable account whose
 week resets **soonest**, and macsub uses it **up**: it stays there until the
-account is at a limit, however little is left, and only then moves on. After a
-5-hour limit it goes back once that window resets, if that week still ends first.
+account is at a limit, however little is left, and only then moves on.
 A week that hasn't started yet counts as 7 days away.
 
 Worked example (made-up accounts, alpha is the current one):
@@ -178,18 +177,16 @@ Worked example (made-up accounts, alpha is the current one):
 |---|---|---|
 | 84% of the week used, resets in 3d | 0%, resets in 6d 21h | **alpha**: its 16% is gone in 3 days if unused |
 | 97% used, resets in 10h | 0%, resets in 6d 21h | **alpha**: 3% is still worth using up |
-| 5-hour window 95% used, week resets in 10h | 0%, resets in 6d 21h | **alpha**: until the window is spent |
-| 5-hour window at its limit, resets in 2h | 0%, resets in 6d 21h | **beta** for now, back to alpha in 2h if it has 10% or more of its week left |
 | 100% of the week used | 0%, resets in 6d 21h | **beta** |
 
-(0.2.0 left alpha at 95% used, or when its 5-hour window ran low.)
+(0.2.0 left alpha once under 5% of its week was left. Claude plans no longer have a
+5-hour limit, so macsub doesn't look at one.)
 
 A swap interrupts running sessions, so macsub doesn't swap for little:
 
 - A usable account is only left for one whose week resets more than 6 hours sooner.
-- It doesn't move *to* an account with under 10% of its week left, or with a
-  5-hour window that is nearly spent (under 25% left, unless it resets within 30
-  minutes), while a better one is usable. That is never a reason to *leave* one.
+- It doesn't move *to* an account with under 10% of its week left while a better
+  one is usable. That is never a reason to *leave* one.
 - If every account is at a limit, the one that frees up first wins.
 
 `macsub best` swaps to the pick; `macsub mode best` makes a bare `macsub swap` do
@@ -243,28 +240,35 @@ use any of the automation here. In `~/.claude/settings.json`:
 {
   "hooks": {
     "StopFailure": [
-      { "matcher": "rate_limit", "hooks": [{ "type": "command", "command": "macsub on-limit", "timeout": 30 }] }
+      { "matcher": "rate_limit", "hooks": [{ "type": "command", "command": "macsub on-limit", "timeout": 120 }] }
     ]
   }
 }
 ```
+
+Keep the timeout at 120 (older versions of this page said 30): `on-limit` normally
+takes seconds, but one token refresh on a bad network can take 30, and a refresh that
+is killed halfway can leave that account needing a new login.
 
 Hooks run without your shell's PATH setup, so use an absolute path to `macsub`
 (or a small script that sets PATH) if it lives under a Node version manager.
 Several sessions limited at once make one swap and one notification.
 
 The refusal itself counts, even if the usage numbers still show 99%: macsub notes
-it in `~/.macsub/limits.json` and treats that account as blocked until its 5-hour
-window resets (or the per-model limit, if that was the one spent; an hour if the
-reset isn't known), so the watcher doesn't move straight back. A temporary
+it in `~/.macsub/limits.json` and treats that account as blocked for an hour (or
+until the per-model limit resets, if that was the one spent), so the watcher
+doesn't move straight back. After that the usage numbers decide again. A temporary
 "API Error" 429 or a model under high load isn't a spent account and isn't noted.
 If usage can't be read in time, `on-limit` decides from the cached numbers, and if
 the best account needs a login it tries the next one.
 
 **The session that hit the limit does not carry on by itself.** macsub changes the
 login; it can't type into your session. Tested on Claude Code 2.1.337 against a fake
-API: after the limit cleared, the stopped session sent nothing more, and a `/goal`
-was paused. So expect this:
+API, with Claude Code's own `autoContinueAtUsageLimit` setting off: after the limit
+cleared, the stopped session sent nothing more in the 75 to 90 seconds watched, and
+a `/goal` was paused. Turning that setting on should not help after a swap: in Claude
+Code's code, the wait for the reset is cancelled when the login changes (read, not
+tested). So expect this:
 
 1. The turn stops at the limit, possibly halfway through a task.
 2. Claude Code may show a "What do you want to do?" dialog. Close it first: text
@@ -274,8 +278,8 @@ was paused. So expect this:
 
 Unattended sessions stay stopped until you or a tool of yours does that.
 
-**Status line.** `macsub statusline` prints `5h/7d alpha* 2/0% · beta 11/32%`
-(`*` = active, colored by the higher of the two, `→ beta` when another account is
+**Status line.** `macsub statusline` prints `7d alpha* 84% · beta 0%`, the
+week used per account (`*` = active, `→ beta` when another account is
 the better pick). It reads only the cache, so it is fast and offline; when the
 cache is older than 10 minutes it starts one detached `macsub usage
 --refresh-cache` (at most once per 10 minutes across all sessions). Add its
@@ -288,7 +292,8 @@ output to your status line script, or use it as the whole status line:
 **In the background: `macsub watch`.** `macsub watch start` installs a launchd
 agent (`~/Library/LaunchAgents/io.github.sblattj.macsub.watch.plist`) that runs
 `macsub watch run` every 10 minutes (`--every`, at least 2m) and moves to the best
-account: back to one whose 5-hour window has reset, or off one that is at its limit. While Claude Code sessions are running
+account: to one whose week now resets sooner, or off one that is at its limit.
+While Claude Code sessions are running
 (`~/.claude/sessions/<pid>.json` with a live pid) it follows `--live`:
 
 | `--live` | sessions running | what the watcher does |

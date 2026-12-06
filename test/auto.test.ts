@@ -226,21 +226,16 @@ test("on-limit: the limit counts even when usage still shows room, and the next 
   assert.deepEqual(s.calls, ["B"]);
 });
 
-test("on-limit: goes back once the 5-hour window of the limited account resets", async (t) => {
+test("on-limit: goes back once the recorded limit has passed, if that week still ends first", async (t) => {
   const { env, dir } = await home(t);
-  const snap = (pct: number, resetIn: number, session?: [number, number]) => ({
-    fetchedAt: NOW,
-    scoped: [],
-    weekly: { pct, resetsAt: NOW + resetIn },
-    ...(session ? { session: { pct: session[0], resetsAt: NOW + session[1] } } : {}),
-  });
-  await writeFile(join(dir, "usage.json"), JSON.stringify({ A: snap(60, 2 * DAY, [97, 2 * HOUR]), B: snap(10, 6 * DAY) }));
+  const snap = (pct: number, resetIn: number) => ({ fetchedAt: NOW, scoped: [], weekly: { pct, resetsAt: NOW + resetIn } });
+  await writeFile(join(dir, "usage.json"), JSON.stringify({ A: snap(60, 2 * DAY), B: snap(10, 6 * DAY) }));
   const vault = new FakeVault([rec("A"), rec("B")], "A");
   const down = { fetch: (async () => new Response("{}", { status: 500 })) as FetchImpl };
   const s = swapSpy(vault);
   assert.equal((await autoBest(vault, new FakeActive(), { trigger: "limit", ...opts(env, down, s) })).to, "B");
-  assert.equal((await autoBest(vault, new FakeActive(), { trigger: "watch", ...opts(env, down, s, NOW + 2 * HOUR - 60_000) })).action, "kept");
-  assert.equal((await autoBest(vault, new FakeActive(), { trigger: "watch", ...opts(env, down, s, NOW + 2 * HOUR + 60_000) })).to, "A");
+  assert.equal((await autoBest(vault, new FakeActive(), { trigger: "watch", ...opts(env, down, s, NOW + HOUR - 60_000) })).action, "kept");
+  assert.equal((await autoBest(vault, new FakeActive(), { trigger: "watch", ...opts(env, down, s, NOW + HOUR + 60_000) })).to, "A");
 });
 
 test("on-limit: a second session's late hook does not mark the new account as limited", async (t) => {
