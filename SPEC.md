@@ -411,3 +411,42 @@ So a swap can't be "new sessions only": every swap reaches running sessions.
 Worked gate example: sessions running, vault A, B, C, pick A, policy approved,
 approved moves `{B>A}`: waits ("isn't approved for C"). After C>A is approved
 in Claude Code too, the next tick swaps.
+
+## 14. Kiro CLI accounts (`macsub kiro`, #17)
+
+Store (kiro-cli 3.8.2/3.10.0, observed): `kiroDbPath()` = `$MACSUB_KIRO_DB`, else
+darwin `$HOME/Library/Application Support/kiro-cli/data.sqlite3`, else
+`${XDG_DATA_HOME:-$HOME/.local/share}/kiro-cli/data.sqlite3` (Linux unverified).
+A login (`KiroLogin`) = every `auth_kv` row whose key matches
+`^kirocli:(social|odic|external-idp):` plus `state['api.codewhisperer.profile']`
+(text or blob, blob kept as base64). Other rows (`kirocli:auth:last-forced-refresh-at`,
+conversations, settings) are never written.
+
+Vault: `<macsubHome>/kiro/accounts/<name>.json` (0600, dir 0700) =
+`{kind:"kiro", name, login, identity:{email, provider, accountType?}|null, savedAt}`;
+`<macsubHome>/kiro/config.json` holds `activeAccount`. Separate from the Claude vault
+so `FileVault.list()` never sees Kiro records.
+
+`add <name>`: needs a live login (a `:token` row). Identity from
+`kiro-cli whoami --format json` (KIRO_API_KEY removed, 20 s timeout); on failure the
+record is saved with `identity: null` and a warning (exit 2). Sets active.
+
+`swap <name> [--discard-live]`:
+1. Read live rows. If there are any, find their owner: a record with identical rows,
+   else the one record whose identity matches whoami (several: the active one).
+   No owner, or whoami fails with changed rows: refuse with nothing written, unless
+   `--discard-live`.
+2. Owner's rows differ: save the live rows into the owner (re-vault). Owner is the
+   target: set active, done (`alreadyActive`).
+3. Write: `BEGIN IMMEDIATE` (busy_timeout 5 s), delete every account row, insert the
+   target's rows, upsert or delete the profile, `COMMIT`.
+4. Wait `recheckMs` (1.5 s), re-read. Not the target (a running session refreshed and
+   wrote back): repeat from 1 once (the write-back is re-vaulted), then fail.
+5. Set active. Report running `kiro-cli chat` pids (`ps -axo pid=,command=`) and the
+   outgoing access-token expiry: a running session calls the peer's `refreshToken`
+   shortly before expiry and the peer re-reads `auth_kv`, so it moves then.
+
+Bare `swap`: exactly two records, the non-active one. `rm` clears `activeAccount`
+when it names the removed record. `current` exits 2 when the live login's whoami
+email differs from the active record.
+

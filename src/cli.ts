@@ -79,6 +79,8 @@ Usage:
                                                  the live login and active account stay as they are)
                                                  (browser wait: --timeout, else $MACSUB_LOGIN_TIMEOUT,
                                                  else 3m; at least 10m once an email code is asked for)
+  macsub kiro add|ls|current|swap|rm            Kiro CLI accounts: vault and swap them the same way
+                                                 (macsub kiro --help)
   macsub --version                               print the installed macsub version
   macsub doctor                                  check config paths, keychain, locks, Chrome debug port,
                                                   env overrides
@@ -330,6 +332,11 @@ async function main(): Promise<number> {
   if (cmd === "--version" || cmd === "-v" || cmd === "version") {
     console.log(packageVersion());
     return 0;
+  }
+
+  if (cmd === "kiro") {
+    const { runKiro } = await import("./kiro/command.js");
+    return runKiro(rest);
   }
 
   // before any request: TLS-inspecting proxies need the OS certificate store.
