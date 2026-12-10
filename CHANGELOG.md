@@ -2,14 +2,16 @@
 
 ## 0.5.0 - 2026-12-09
 
-- New `macsub kiro add|ls|current|swap|rm` switches between Kiro CLI accounts (#17).
+- New `macsub kiro add|ls|current|swap|logout|rm` switches between Kiro CLI accounts (#17).
   `macsub kiro add work` saves the current `kiro-cli` login, and `macsub kiro swap work`
   puts it back. A swap rewrites only the login rows of Kiro's database and keeps chat
   history and settings. Before replacing the live login it saves the newest copy into
   its own account, and it stops with nothing changed if that login isn't saved under
   any name (`--discard-live` drops it). New `kiro-cli` sessions use the swapped account
   at once; running ones move at their next token refresh, which the swap prints, or
-  on `kiro-cli chat --resume`. Needs Node 22.13 or newer.
+  on `kiro-cli chat --resume`. `macsub kiro logout` saves the live login and clears it
+  on this machine only, so a second account can sign in without ending the first
+  one's session. Needs Node 22.13 or newer.
 
 ## 0.4.0 - 2026-12-06
 

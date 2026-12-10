@@ -418,35 +418,62 @@ Store (kiro-cli 3.8.2/3.10.0, observed): `kiroDbPath()` = `$MACSUB_KIRO_DB`, els
 darwin `$HOME/Library/Application Support/kiro-cli/data.sqlite3`, else
 `${XDG_DATA_HOME:-$HOME/.local/share}/kiro-cli/data.sqlite3` (Linux unverified).
 A login (`KiroLogin`) = every `auth_kv` row whose key matches
-`^kirocli:(social|odic|external-idp):` plus `state['api.codewhisperer.profile']`
-(text or blob, blob kept as base64). Other rows (`kirocli:auth:last-forced-refresh-at`,
-conversations, settings) are never written.
+`^kirocli:(social|odic|external-idp):` plus the `state` rows in `STATE_KEYS`
+(`api.codewhisperer.profile`, `auth.idc.start-url`, `auth.idc.region`,
+`api.selectedCustomization`; text or blob, blob kept as base64). Other rows
+(`kirocli:auth:last-forced-refresh-at`, conversations, settings) are never written.
+A row's method is the second `:` field; a login's methods are those with a `:token`
+row.
 
-Vault: `<macsubHome>/kiro/accounts/<name>.json` (0600, dir 0700) =
+`KiroStore.write(login, expected?)`: `BEGIN IMMEDIATE` (busy_timeout 5 s; still
+locked: "Kiro is busy" error). With `expected`, re-read the account rows and throw
+`KiroChangedError` (nothing written) if they differ. Delete every account row and
+`STATE_KEYS` row, insert `login`'s, `COMMIT`; on error `ROLLBACK` (its own failure
+ignored, the first error kept).
+
+Vault: `<macsubHome>/kiro/accounts/<name>.json` (0600, dir 0700; names
+`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`; a file holding another `name`, as on a
+case-insensitive file system, is refused) =
 `{kind:"kiro", name, login, identity:{email, provider, accountType?}|null, savedAt}`;
 `<macsubHome>/kiro/config.json` holds `activeAccount`. Separate from the Claude vault
-so `FileVault.list()` never sees Kiro records.
+so `FileVault.list()` never sees Kiro records. add, swap, logout and rm hold the
+lock dir `<macsubHome>/kiro/lock` (`acquireDirLock`).
 
-`add <name>`: needs a live login (a `:token` row). Identity from
-`kiro-cli whoami --format json` (KIRO_API_KEY removed, 20 s timeout); on failure the
-record is saved with `identity: null` and a warning (exit 2). Sets active.
+`add <name> [--force]`: whoami first (`kiro-cli whoami --format json`, KIRO_API_KEY
+removed, 20 s timeout; it may refresh the token), then read the rows. Needs a live
+login with exactly one method. An existing record with other rows is replaced only
+when both identities are known and match, or with `--force`. whoami failing saves
+`identity: null` with a warning (exit 2). Sets active.
+
+Saving the outgoing login (swap, logout): read live rows. A record with identical
+rows owns them. Else (one method only) whoami, re-read the rows (whoami may have
+refreshed them), and the one record whose identity matches owns them (several: the
+active one); its saved copy is replaced with the live rows. No owner, two methods,
+or whoami failing: refuse with nothing written, unless `--discard-live`.
 
 `swap <name> [--discard-live]`:
-1. Read live rows. If there are any, find their owner: a record with identical rows,
-   else the one record whose identity matches whoami (several: the active one).
-   No owner, or whoami fails with changed rows: refuse with nothing written, unless
-   `--discard-live`.
-2. Owner's rows differ: save the live rows into the owner (re-vault). Owner is the
-   target: set active, done (`alreadyActive`).
-3. Write: `BEGIN IMMEDIATE` (busy_timeout 5 s), delete every account row, insert the
-   target's rows, upsert or delete the profile, `COMMIT`.
-4. Wait `recheckMs` (1.5 s), re-read. Not the target (a running session refreshed and
-   wrote back): repeat from 1 once (the write-back is re-vaulted), then fail.
-5. Set active. Report running `kiro-cli chat` pids (`ps -axo pid=,command=`) and the
+1. Save the outgoing login. Owner is the target: set active, done (`alreadyActive`).
+2. `write(target, liveRowsRead)`; on `KiroChangedError` repeat from 1 (3 tries).
+3. Wait `recheckMs` (1.5 s) and re-read. Equal to what was written: done. Else
+   split the rows by the target's methods:
+   - rows of other methods: the old session wrote back. Save just those rows (with
+     the outgoing state rows) into the owner; the target-method rows, if they hold
+     a token, are the target's own refresh and replace its saved copy; rewrite.
+   - only target-method rows, owner shares no method with the target: the target's
+     own refresh. Save it into the target, done.
+   - only target-method rows, owner shares the method: whoami. The target: as
+     above. The owner: save into the owner and rewrite. Anyone else, or whoami
+     failing: error saying the rows were left in place; active not changed.
+   Rewrites use `write(next, rowsJustRead)`. After 2 rewrites: error, latest copy saved.
+4. Set active. Report running `kiro-cli chat` pids (`ps -axww -o pid=,command=`;
+   argv0 basename `kiro-cli` with a `chat` argument, or `kiro-cli-chat`) and the
    outgoing access-token expiry: a running session calls the peer's `refreshToken`
-   shortly before expiry and the peer re-reads `auth_kv`, so it moves then.
+   shortly before expiry and the peer re-reads `auth_kv`, so it moves then
+   (observed, not documented).
+
+`logout`: save the outgoing login (never `--discard-live`), `write(EMPTY, liveRowsRead)`
+(3 tries), set active to null. Unlike `kiro-cli logout` it makes no server call.
 
 Bare `swap`: exactly two records, the non-active one. `rm` clears `activeAccount`
 when it names the removed record. `current` exits 2 when the live login's whoami
 email differs from the active record.
-

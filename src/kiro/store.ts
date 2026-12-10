@@ -6,8 +6,10 @@
  *  - table auth_kv(key TEXT PRIMARY KEY, value TEXT): one JSON row per sign-in
  *    method, e.g. kirocli:social:token, kirocli:odic:token,
  *    kirocli:odic:device-registration, kirocli:external-idp:token
- *  - table state(key TEXT PRIMARY KEY, value BLOB): api.codewhisperer.profile,
- *    the selected profile {arn, profile_name}
+ *  - table state(key TEXT PRIMARY KEY, value BLOB): api.codewhisperer.profile
+ *    (the selected profile {arn, profile_name}), auth.idc.start-url and
+ *    auth.idc.region (IAM Identity Center sign-in), api.selectedCustomization
+ *    (key names from the strings of kiro-cli's crates/chat-cli/src/database)
  * The same file holds conversations and history, so macsub only ever reads and
  * replaces these rows, in one transaction, and never copies the file.
  *
@@ -20,9 +22,10 @@ import { join } from "node:path";
 
 /** auth_kv rows that belong to one signed-in account */
 export const ACCOUNT_KEY_RE = /^kirocli:(social|odic|external-idp):/;
-export const PROFILE_KEY = "api.codewhisperer.profile";
+/** state rows that belong to one signed-in account */
+export const STATE_KEYS = ["api.codewhisperer.profile", "auth.idc.start-url", "auth.idc.region", "api.selectedCustomization"] as const;
 
-export interface KiroProfile {
+export interface KiroValue {
   /** how the state row stored it: SQLite text, or a blob (kept as base64) */
   type: "text" | "blob";
   value: string;
@@ -31,7 +34,18 @@ export interface KiroProfile {
 export interface KiroLogin {
   /** auth_kv key → value (JSON text), only keys matching ACCOUNT_KEY_RE */
   auth: Record<string, string>;
-  profile: KiroProfile | null;
+  /** state key → value, only STATE_KEYS */
+  state: Record<string, KiroValue>;
+}
+
+export const EMPTY_LOGIN: KiroLogin = { auth: {}, state: {} };
+
+/** the live rows changed between the read and the write (Kiro refreshed a token) */
+export class KiroChangedError extends Error {
+  constructor() {
+    super("Kiro changed its login while macsub was writing it");
+    this.name = "KiroChangedError";
+  }
 }
 
 export function kiroDbPath(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string {
@@ -67,16 +81,46 @@ async function loadSqlite(): Promise<typeof import("node:sqlite")> {
   }
 }
 
-function sameLogin(a: KiroLogin, b: KiroLogin): boolean {
-  const ka = Object.keys(a.auth).sort();
-  const kb = Object.keys(b.auth).sort();
-  if (ka.length !== kb.length || ka.some((k, i) => k !== kb[i] || a.auth[k] !== b.auth[k])) return false;
-  return (a.profile?.type ?? null) === (b.profile?.type ?? null) && (a.profile?.value ?? null) === (b.profile?.value ?? null);
+function sameRecord<T>(a: Record<string, T>, b: Record<string, T>, eq: (x: T, y: T) => boolean): boolean {
+  const ka = Object.keys(a).sort();
+  const kb = Object.keys(b).sort();
+  return ka.length === kb.length && ka.every((k, i) => k === kb[i] && eq(a[k]!, b[k]!));
 }
-export { sameLogin };
+
+export function sameLogin(a: KiroLogin, b: KiroLogin): boolean {
+  return sameRecord(a.auth, b.auth, (x, y) => x === y) && sameRecord(a.state, b.state, (x, y) => x.type === y.type && x.value === y.value);
+}
 
 export function hasLogin(l: KiroLogin | null): l is KiroLogin {
   return l !== null && Object.keys(l.auth).some((k) => k.endsWith(":token"));
+}
+
+/** sign-in method of an account row: kirocli:<method>:... */
+export function methodOf(key: string): string {
+  return key.split(":")[1] ?? "";
+}
+
+/** methods with a token row, e.g. ["social"] */
+export function tokenMethods(l: KiroLogin): string[] {
+  return Object.keys(l.auth)
+    .filter((k) => k.endsWith(":token"))
+    .map(methodOf)
+    .sort();
+}
+
+/** the auth rows whose method is (or is not) in `methods` */
+export function pickMethods(auth: Record<string, string>, methods: readonly string[], keep: boolean): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(auth)) if (methods.includes(methodOf(k)) === keep) out[k] = v;
+  return out;
+}
+
+function friendly(e: unknown): unknown {
+  const msg = (e as Error)?.message ?? "";
+  if (/database is locked|SQLITE_BUSY/i.test(msg)) {
+    return new Error("Kiro is busy writing its database (still locked after 5s); try again in a moment");
+  }
+  return e;
 }
 
 export class KiroStore {
@@ -96,41 +140,54 @@ export class KiroStore {
     const db = await this.open(true);
     try {
       return readRows(db);
+    } catch (e) {
+      throw friendly(e);
     } finally {
       db.close();
     }
   }
 
-  /** replace the account rows with `login`'s, in one transaction: rows of a
+  /** Replace the account rows with `login`'s, in one transaction: rows of a
    *  sign-in method `login` lacks are deleted so a stale one can't win; other
-   *  auth_kv rows, state rows and all other tables are untouched */
-  async write(login: KiroLogin): Promise<void> {
+   *  auth_kv rows, other state rows and all other tables are untouched. With
+   *  `expected`, the live rows are re-read inside the transaction and the write
+   *  is abandoned (KiroChangedError) if they differ, so a token Kiro rotated
+   *  since macsub read it is never overwritten unseen. */
+  async write(login: KiroLogin, expected?: KiroLogin): Promise<void> {
     if (!existsSync(this.dbPath)) {
       throw new Error(`no Kiro database at ${this.dbPath}: run kiro-cli once (kiro-cli login) first`);
+    }
+    for (const k of Object.keys(login.auth)) {
+      if (!ACCOUNT_KEY_RE.test(k)) throw new Error(`refusing to write a non-account Kiro key: ${k}`);
+    }
+    for (const k of Object.keys(login.state)) {
+      if (!(STATE_KEYS as readonly string[]).includes(k)) throw new Error(`refusing to write a non-account Kiro state key: ${k}`);
     }
     const db = await this.open(false);
     try {
       db.exec("BEGIN IMMEDIATE");
       try {
+        if (expected && !sameLogin(readRows(db), expected)) throw new KiroChangedError();
         const keys = (db.prepare("SELECT key FROM auth_kv").all() as Array<{ key: string }>).map((r) => r.key);
         const del = db.prepare("DELETE FROM auth_kv WHERE key = ?");
         for (const k of keys) if (ACCOUNT_KEY_RE.test(k)) del.run(k);
-        const ins = db.prepare("INSERT OR REPLACE INTO auth_kv(key, value) VALUES (?, ?)");
-        for (const [k, v] of Object.entries(login.auth)) {
-          if (!ACCOUNT_KEY_RE.test(k)) throw new Error(`refusing to write a non-account Kiro key: ${k}`);
-          ins.run(k, v);
-        }
-        if (login.profile === null) {
-          db.prepare("DELETE FROM state WHERE key = ?").run(PROFILE_KEY);
-        } else {
-          const v = login.profile.type === "blob" ? Buffer.from(login.profile.value, "base64") : login.profile.value;
-          db.prepare("INSERT OR REPLACE INTO state(key, value) VALUES (?, ?)").run(PROFILE_KEY, v);
-        }
+        const ins = db.prepare("INSERT INTO auth_kv(key, value) VALUES (?, ?)");
+        for (const [k, v] of Object.entries(login.auth)) ins.run(k, v);
+        const delState = db.prepare("DELETE FROM state WHERE key = ?");
+        for (const k of STATE_KEYS) delState.run(k);
+        const insState = db.prepare("INSERT INTO state(key, value) VALUES (?, ?)");
+        for (const [k, v] of Object.entries(login.state)) insState.run(k, v.type === "blob" ? Buffer.from(v.value, "base64") : v.value);
         db.exec("COMMIT");
       } catch (e) {
-        db.exec("ROLLBACK");
+        try {
+          db.exec("ROLLBACK");
+        } catch {
+          // already rolled back by SQLite; keep the original error
+        }
         throw e;
       }
+    } catch (e) {
+      throw friendly(e);
     } finally {
       db.close();
     }
@@ -142,11 +199,14 @@ function readRows(db: Db): KiroLogin {
   for (const r of db.prepare("SELECT key, value FROM auth_kv").all() as Array<{ key: string; value: unknown }>) {
     if (ACCOUNT_KEY_RE.test(r.key) && typeof r.value === "string") auth[r.key] = r.value;
   }
-  let profile: KiroProfile | null = null;
-  const row = db.prepare("SELECT value FROM state WHERE key = ?").get(PROFILE_KEY) as { value: unknown } | undefined;
-  if (row && typeof row.value === "string") profile = { type: "text", value: row.value };
-  else if (row && row.value instanceof Uint8Array) profile = { type: "blob", value: Buffer.from(row.value).toString("base64") };
-  return { auth, profile };
+  const state: Record<string, KiroValue> = {};
+  const get = db.prepare("SELECT value FROM state WHERE key = ?");
+  for (const k of STATE_KEYS) {
+    const row = get.get(k) as { value: unknown } | undefined;
+    if (row && typeof row.value === "string") state[k] = { type: "text", value: row.value };
+    else if (row && row.value instanceof Uint8Array) state[k] = { type: "blob", value: Buffer.from(row.value).toString("base64") };
+  }
+  return { auth, state };
 }
 
 /** earliest access-token expiry across the login's token rows (epoch ms), or null */

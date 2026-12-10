@@ -53,7 +53,15 @@ export function cliWhoami(env: NodeJS.ProcessEnv = process.env, timeoutMs = 20_0
   };
 }
 
-const CHAT_RE = /(^|\/)kiro-cli(\s+--?\S+)*\s+chat(\s|$)/;
+/** A Kiro chat session: argv0 is kiro-cli with a `chat` argument, or a
+ *  kiro-cli-chat binary. Shells and editors that only mention it don't count.
+ *  (A path with spaces in argv0 is not matched.) */
+export function isKiroChat(command: string): boolean {
+  const argv = command.trim().split(/\s+/);
+  const base = (argv[0] ?? "").split("/").pop() ?? "";
+  if (base === "kiro-cli-chat") return true;
+  return base === "kiro-cli" && argv.slice(1).includes("chat");
+}
 
 export function parseKiroChatPids(psOut: string, selfPid: number = process.pid): number[] {
   const pids: number[] = [];
@@ -61,7 +69,7 @@ export function parseKiroChatPids(psOut: string, selfPid: number = process.pid):
     const m = /^\s*(\d+)\s+(.*)$/.exec(line);
     if (!m) continue;
     const pid = Number(m[1]);
-    if (pid !== selfPid && CHAT_RE.test(m[2]!)) pids.push(pid);
+    if (pid !== selfPid && isKiroChat(m[2]!)) pids.push(pid);
   }
   return pids;
 }
@@ -69,7 +77,7 @@ export function parseKiroChatPids(psOut: string, selfPid: number = process.pid):
 export function psKiroSessions(): DetectSessions {
   return async () => {
     try {
-      const { stdout } = await execFileP("ps", ["-axo", "pid=,command="], { maxBuffer: 16 << 20 });
+      const { stdout } = await execFileP("ps", ["-axww", "-o", "pid=,command="], { maxBuffer: 16 << 20 });
       return parseKiroChatPids(stdout);
     } catch {
       return [];

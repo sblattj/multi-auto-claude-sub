@@ -98,7 +98,8 @@ macsub statusline                              status-line segment: every accoun
 macsub refresh [name]
 macsub login <name> [--store-password] [--timeout 10m] [--force-browser] [--no-install]  force the re-login ladder
 macsub doctor                                  paths, keychain, locks, Chrome port, env overrides
-macsub kiro add <name> | ls | current | rm <name>   Kiro CLI accounts (see "Kiro CLI accounts")
+macsub kiro add <name> [--force] | ls | current | logout | rm <name>
+                                               Kiro CLI accounts (see "Kiro CLI accounts")
 macsub kiro swap [name] [--discard-live]       (alias: use) install another Kiro account; bare = toggle of two
 ```
 
@@ -346,15 +347,21 @@ Claude Code logins:
 ```sh
 kiro-cli login                 # sign in to the first account
 macsub kiro add work
-kiro-cli logout && kiro-cli login   # sign in to the second account
+macsub kiro logout             # clears the login on this machine only (see below)
+kiro-cli login                 # sign in to the second account
 macsub kiro add personal
 macsub kiro ls                 # * marks the active account
 macsub kiro swap work          # or a bare `macsub kiro swap` to toggle between two
 macsub kiro current            # active account + who kiro-cli says is logged in
 ```
 
-Where Kiro keeps its login (observed on kiro-cli 3.8.2 and 3.10.0, not a documented
-interface):
+Use `macsub kiro logout`, not `kiro-cli logout`, between the two sign-ins:
+`kiro-cli logout` may also end the session with the server, which would leave the
+copy macsub just saved unusable. `macsub kiro logout` saves the live login (with its
+newest token), then deletes it from Kiro's database only.
+
+Where Kiro keeps its login (observed on kiro-cli 3.8.2 and 3.10.0 by reading its
+database and the key names in its binary; Kiro doesn't document it):
 
 - One SQLite file: `~/Library/Application Support/kiro-cli/data.sqlite3` on macOS.
   Setting `HOME` moves it; `KIRO_HOME` and `KIRO_DATA_DIR` do not. On Linux macsub
@@ -362,7 +369,9 @@ interface):
   is not verified yet. `MACSUB_KIRO_DB` overrides it.
 - The login is the `kirocli:social:*`, `kirocli:odic:*` and `kirocli:external-idp:*`
   rows of the `auth_kv` table (access token, refresh token, expiry, provider), plus
-  the `api.codewhisperer.profile` row of the `state` table.
+  four rows of the `state` table: `api.codewhisperer.profile`,
+  `auth.idc.start-url`, `auth.idc.region` (IAM Identity Center sign-ins) and
+  `api.selectedCustomization`.
 
 A swap rewrites only those rows, in one SQLite transaction. Chat history, settings
 and every other row stay as they are. Before it replaces the live login, macsub
@@ -370,23 +379,30 @@ saves it back into the account it belongs to (Kiro refreshes tokens in place, so
 the live copy is the newest one). It works out which account that is by comparing
 the rows, and if they changed, by asking `kiro-cli whoami`. A login made outside
 macsub stops the swap with nothing changed; save it with `macsub kiro add <name>`,
-or pass `--discard-live` to drop it. If Kiro writes its old login back during the
-swap (a running session refreshing at that moment), macsub saves that copy too and
-swaps once more.
+or pass `--discard-live` to drop it. The write only goes ahead if the rows are still
+the ones macsub read, so a token Kiro refreshes in the meantime is saved, not lost.
+About 1.5 seconds after the write macsub looks again: if a running session wrote the
+old account's token back, that token is saved into the old account and the swap is
+redone; if the new account's own session refreshed it, the new copy is kept.
 
 Running sessions: new `kiro-cli` sessions use the swapped account at once. A
 running `kiro-cli chat` keeps its current access token in memory and re-reads the
 login from the database when it next refreshes, a few minutes before that token
-expires (Kiro access tokens last about an hour). `macsub kiro swap` lists the
-running sessions and the time they move over. To move one now, quit it and run
-`kiro-cli chat --resume`.
+expires (Kiro access tokens last about an hour). This was observed, not documented
+by Kiro. `macsub kiro swap` prints the running sessions' pids and the time they
+move over. To move one now, quit it and run `kiro-cli chat --resume`. If
+`macsub kiro current` ever shows a login that isn't the active account, a session
+switched it back; swap again.
 
 Notes:
 
 - Needs Node 22.13 or newer (`node:sqlite`). The Claude commands don't need it.
+- Account names are letters, digits, `-` and `_`. `macsub kiro add` refuses to
+  replace a saved account with a different login unless you pass `--force`.
 - macsub runs `kiro-cli whoami` with `KIRO_API_KEY` removed and never passes a token
   on a command line. Vault files are 0600 under `~/.macsub/kiro/`.
-  `MACSUB_KIRO_CLI` points at another `kiro-cli` binary.
+  `MACSUB_KIRO_CLI` points at another `kiro-cli` binary. With `MACSUB_KIRO_DB` set,
+  that binary must read the same database, since macsub asks it who is logged in.
 - The Kiro IDE keeps its own login (`~/.aws/sso/cache/kiro-auth-token.json`);
   `macsub kiro` doesn't touch it.
 

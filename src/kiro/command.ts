@@ -5,24 +5,27 @@ import { log } from "../util/log.js";
 import { KiroStore, accessExpiry, hasLogin, kiroDbPath, loginMethod } from "./store.js";
 import { KiroVault, kiroVaultHome } from "./vault.js";
 import { cliWhoami, psKiroSessions } from "./cli-probe.js";
-import { type KiroDeps, kiroAdd, kiroSwap, kiroToggleTarget } from "./accounts.js";
+import { type KiroDeps, kiroAdd, kiroLogout, kiroSwap, kiroToggleTarget } from "./accounts.js";
 
 export const KIRO_HELP = `macsub kiro: switch between Kiro CLI accounts
 
 Usage:
-  macsub kiro add <name>                 vault the CURRENT Kiro login (kiro-cli login first) under <name>
-  macsub kiro ls                         list vaulted Kiro accounts
+  macsub kiro add <name> [--force]       save the CURRENT Kiro login (kiro-cli login first) as <name>
+  macsub kiro ls                         list saved Kiro accounts (* = active)
   macsub kiro current                    the active account and who kiro-cli says is logged in
   macsub kiro swap [name] [--discard-live]
-                                         install another vaulted account (alias: use); with
+                                         install another saved account (alias: use); with
                                          exactly two accounts a bare swap toggles
+  macsub kiro logout                     save the live login, then clear it on this machine
+                                         only, so kiro-cli login can sign in another account
   macsub kiro rm <name>                  remove an account from the Kiro vault
 
 New kiro-cli sessions use the swapped account at once. Running sessions keep their
 current token in memory and read the new login at their next token refresh (Kiro access
 tokens last about an hour); restart one (kiro-cli chat --resume) to move it now.
 
-Env: MACSUB_KIRO_DB (Kiro database path), MACSUB_KIRO_CLI (kiro-cli binary).`;
+Env: MACSUB_KIRO_DB (Kiro database path), MACSUB_KIRO_CLI (kiro-cli binary; it must
+read the same database, since macsub asks it who is logged in).`;
 
 function fmtIn(ms: number | null, now: number): string {
   if (ms === null) return "?";
@@ -67,19 +70,27 @@ export async function runKiro(args: string[], deps: KiroDeps = defaultKiroDeps()
       return sub === undefined ? 1 : 0;
 
     case "add": {
-      const name = rest[0];
-      if (!name) return usageErr("macsub kiro add <name>");
-      const { record, warnings } = await kiroAdd(deps, name);
+      const { values, positionals } = parseArgs({ args: rest, options: { force: { type: "boolean" } }, allowPositionals: true });
+      const name = positionals[0];
+      if (!name) return usageErr("macsub kiro add <name> [--force]");
+      const { record, warnings } = await kiroAdd(deps, name, { force: values.force === true });
       for (const w of warnings) log.warn(w);
       const who = record.identity ? record.identity.email : "email unknown";
-      log.info(`vaulted Kiro account "${name}" (${who}, ${loginMethod(record.login)})`);
+      log.info(`saved Kiro account "${name}" (${who}, ${loginMethod(record.login)})`);
       return warnings.length > 0 ? 2 : 0;
+    }
+
+    case "logout": {
+      const { savedAs } = await kiroLogout(deps);
+      if (savedAs === null) log.info("no live Kiro login; nothing to clear");
+      else log.info(`saved the live login as "${savedAs}" and cleared it on this machine; now run kiro-cli login`);
+      return 0;
     }
 
     case "ls": {
       const recs = await deps.vault.list();
       if (recs.length === 0) {
-        log.info("no Kiro accounts vaulted: `kiro-cli login`, then `macsub kiro add <name>`");
+        log.info("no Kiro accounts saved: `kiro-cli login`, then `macsub kiro add <name>`");
         return 0;
       }
       const active = await deps.vault.activeAccount();
@@ -92,7 +103,7 @@ export async function runKiro(args: string[], deps: KiroDeps = defaultKiroDeps()
         ]),
         ["account", "email", "method", "access"],
       );
-      log.info("access = vaulted access token; Kiro refreshes it on its own after a swap");
+      log.info("access = saved access token; Kiro refreshes it on its own after a swap");
       return 0;
     }
 
@@ -130,11 +141,11 @@ export async function runKiro(args: string[], deps: KiroDeps = defaultKiroDeps()
         log.info(`"${name}" is already the live Kiro login${r.savedLiveAs ? " (vault copy updated)" : ""}`);
         return 0;
       }
-      log.info(`Kiro: ${r.from ?? "(none)"} → ${r.to}${r.savedLiveAs ? ` (live login saved as "${r.savedLiveAs}")` : ""}`);
+      log.info(`Kiro: ${r.from ?? "(no saved account)"} → ${r.to}${r.savedLiveAs ? ` ("${r.savedLiveAs}" saved with its newest token first)` : ""}`);
       log.info("new kiro-cli sessions use it now");
       if (r.runningSessions.length > 0) {
         const by = r.runningMoveBy !== null && r.runningMoveBy > now ? ` by about ${fmtClock(r.runningMoveBy)} (their token refresh)` : " at their next token refresh";
-        log.info(`${r.runningSessions.length} running kiro-cli session(s) switch${by}; restart one with kiro-cli chat --resume to switch it now`);
+        log.info(`running kiro-cli sessions (pid ${r.runningSessions.join(", ")}) switch${by}; restart one with kiro-cli chat --resume to switch it now`);
       }
       return r.warnings.length > 0 ? 2 : 0;
     }
@@ -142,7 +153,7 @@ export async function runKiro(args: string[], deps: KiroDeps = defaultKiroDeps()
     case "rm": {
       const name = rest[0];
       if (!name) return usageErr("macsub kiro rm <name>");
-      await deps.vault.remove(name);
+      await deps.vault.withLock(() => deps.vault.remove(name));
       log.info(`removed Kiro account "${name}" (the live Kiro login is unchanged)`);
       return 0;
     }
