@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.6.0 - 2026-12-10
+
+- New `macsub codex`: Codex CLI (ChatGPT sign-in) accounts, managed like Claude ones
+  (#19). `add`, `ls`, `current`, `logout` and `rm` vault the logins under
+  `~/.macsub/codex/`; `health` checks each saved login and refreshes saved, not-live
+  ones that are due; `usage` shows the plan and the 5-hour and weekly limits;
+  `swap [name|--best]` installs another account, and `--best` picks it with the same
+  ranking rule as Claude accounts.
+- A swap writes `auth.json` under Codex's own lock and only over the file it read,
+  saves the outgoing login into its account first, and saves anything a running
+  session writes back. The live login is never refreshed by macsub. Running `codex`
+  sessions are listed so they can be restarted on the new account.
+
 ## 0.5.1 - 2026-12-10
 
 - `macsub kiro` reads the email again for Identity Center logins (#18). `kiro-cli

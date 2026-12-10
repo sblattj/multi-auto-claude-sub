@@ -101,6 +101,10 @@ macsub doctor                                  paths, keychain, locks, Chrome po
 macsub kiro add <name> [--force] | ls | current | logout | rm <name>
                                                Kiro CLI accounts (see "Kiro CLI accounts")
 macsub kiro swap [name] [--discard-live]       (alias: use) install another Kiro account; bare = toggle of two
+macsub codex add <name> [--force] | ls | current | health [name...] | usage [--json] | logout | rm <name>
+                                               Codex CLI (ChatGPT) accounts (see "Codex CLI accounts")
+macsub codex swap [name] [--best] [--discard-live]
+                                               (alias: use) install another Codex account; bare = toggle of two
 ```
 
 ## Login timeout
@@ -416,6 +420,73 @@ Notes:
   that binary must read the same database, since macsub asks it who is logged in.
 - The Kiro IDE keeps its own login (`~/.aws/sso/cache/kiro-auth-token.json`);
   `macsub kiro` doesn't touch it.
+
+## Codex CLI accounts
+
+`macsub codex` switches between Codex CLI logins (ChatGPT sign-in) the same way
+`macsub` switches Claude accounts, and ranks them by usage the same way too:
+
+```sh
+codex login                     # sign in to the first account
+macsub codex add work
+macsub codex logout             # removes the login on this machine only (see below)
+codex login                     # sign in to the second account
+macsub codex add personal
+macsub codex ls                 # * marks the active account
+macsub codex health             # does every saved login still work?
+macsub codex usage              # plan, 5-hour and weekly limits per account
+macsub codex swap work          # or a bare `macsub codex swap` to toggle between two
+macsub codex swap --best        # the account the Claude ranking rule would pick
+macsub codex current            # active account + whose login Codex holds
+```
+
+Always run `macsub codex logout` before `codex login`. Both `codex logout` and
+`codex login` revoke the live login with the server first (`codex login` does it
+to clear the old login before signing in), which would leave the copy macsub just
+saved unusable. `macsub codex logout` saves the live login into its account, then
+only deletes `auth.json`, so `codex login` finds nothing to revoke.
+
+Where Codex keeps its login (read from the openai/codex source):
+
+- `~/.codex/auth.json` (or `$CODEX_HOME/auth.json`), mode 0600: `auth_mode`,
+  `tokens` (`id_token`, `access_token`, `refresh_token`, `account_id`) and
+  `last_refresh`. macsub saves the whole file as is, unknown keys included.
+- Who a login belongs to comes from its own `id_token`: the email and the ChatGPT
+  account id. macsub reads them locally; nothing is sent anywhere to find out.
+- Only file storage is supported. With `cli_auth_credentials_store` set to
+  `keyring`, `auto` or `ephemeral` in `config.toml`, every `macsub codex` command
+  that touches the login stops with a message saying so.
+
+How a swap stays safe: Codex rotates its refresh token on every refresh and refuses
+an old one, so the newest copy of each login has to be kept. macsub writes
+`auth.json` under Codex's own lock (`auth.json.lock`) and only over the exact file it
+read. It first saves the outgoing login into the account it belongs to, then
+installs the new one. It looks again 1.5 seconds later and saves anything a running
+session wrote back. A login made outside macsub stops the swap with nothing changed;
+save it with `macsub codex add <name>` first, or drop it with `--discard-live`.
+
+Refreshing: macsub never refreshes the live login; that one belongs to Codex.
+`macsub codex health` (and `usage`, and `swap --best`) refresh a saved, not-live
+login when its access token is within 5 minutes of expiry, using the same request
+Codex makes, and save the new tokens. A refused refresh shows `needs-login`: run
+`macsub codex logout`, `codex login` as that account, then `macsub codex add <name>`.
+
+Running sessions: new `codex` sessions use the swapped account at once. A running
+`codex` keeps its tokens in memory and refuses a login for a different account when
+it next reads `auth.json`, so `macsub codex swap` prints the running sessions' pids;
+quit them and `codex resume` to move them over.
+
+Notes:
+
+- Account names are letters, digits, `-` and `_`. `macsub codex add` on an existing
+  name refreshes it when the live login is the same account, and refuses a
+  different one unless you pass `--force`.
+- `macsub codex usage` reads the same limits Codex's `/status` shows
+  (`chatgpt.com/backend-api/wham/usage`). `--json` prints them for scripts.
+- Vault files are 0600 under `~/.macsub/codex/`, apart from the Claude vault.
+  `MACSUB_CODEX_HOME` points macsub at another Codex home without changing
+  `CODEX_HOME` for Codex itself.
+- Tokens never go on a command line or into logs.
 
 ## Corporate proxies (Zscaler, Netskope)
 

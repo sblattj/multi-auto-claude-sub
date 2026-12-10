@@ -81,6 +81,9 @@ Usage:
                                                  else 3m; at least 10m once an email code is asked for)
   macsub kiro add|ls|current|swap|rm            Kiro CLI accounts: vault and swap them the same way
                                                  (macsub kiro --help)
+  macsub codex add|ls|current|health|usage|swap|rm
+                                                 Codex CLI (ChatGPT) accounts: vault, check, rank and
+                                                 swap them (macsub codex --help)
   macsub --version                               print the installed macsub version
   macsub doctor                                  check config paths, keychain, locks, Chrome debug port,
                                                   env overrides
@@ -342,6 +345,10 @@ async function main(): Promise<number> {
   // before any request: TLS-inspecting proxies need the OS certificate store.
   // The status line never makes one, and it renders often.
   if (cmd !== "statusline") trustSystemCAs();
+  if (cmd === "codex") {
+    const { runCodex } = await import("./codex/command.js");
+    return runCodex(rest);
+  }
   const vault: Vault = createVault();
   const active: ActiveState = createActiveState();
 

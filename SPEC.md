@@ -485,3 +485,81 @@ saved login and cleared again (error on the third), then set active to null. Unl
 Bare `swap`: exactly two records, the non-active one. `rm` clears `activeAccount`
 when it names the removed record. `current` exits 2 when the live login's whoami
 email differs from the active record.
+
+## 15. Codex CLI accounts (`macsub codex`, #19)
+
+Sources: openai/codex at cb4c038 (`codex-rs/login`, `codex-rs/backend-client`).
+
+Store: `codexHome()` = `$MACSUB_CODEX_HOME`, else `$CODEX_HOME`, else `$HOME/.codex`.
+The login is `auth.json` there (0600): `{auth_mode, OPENAI_API_KEY, tokens: {id_token,
+access_token, refresh_token, account_id}, last_refresh}`, kept as an opaque object.
+`credentialsStoreMode()` reads the top-level `cli_auth_credentials_store` of
+`config.toml` (default `file`); any other mode makes `CodexStore.read/write` throw.
+`CodexStore.write(auth|null, expectedText|null)` runs under an flock on
+`auth.json.lock` beside the real file (held by a `perl` child, 5 s wait, the lock
+Codex takes in `save_auth`), re-reads, throws `CodexChangedError` when the text is
+not `expectedText`, then writes atomically at 0600 (or deletes for null).
+
+Identity (`identity.ts`): from the `id_token` claims, no signature check: `email`,
+`https://api.openai.com/auth`.`chatgpt_account_id` and `chatgpt_plan_type` (falling
+back to the access token and `tokens.account_id`). Two identities match on account
+id plus email (case-insensitive). `sameLogin` = same refresh token, access token
+and account id.
+
+Vault: `<macsubHome>/codex/accounts/<name>.json` (0600) holding `CodexRecord {kind:
+"codex", name, auth, identity, savedAt, lastRefreshedAt?}`, plus
+`<macsubHome>/codex/config.json {activeAccount}`; one dir lock like §14.
+
+`add <name> [--force]`: live login must be a ChatGPT one with a readable identity.
+An existing record of another identity is replaced only with `--force`. Sets active.
+
+Saving the outgoing login (swap, logout): a record with `sameLogin` owns it; else
+the one record with the same identity (several: the active one), and its saved
+copy is replaced with the live one. No owner, no identity, or no ChatGPT login:
+refuse with nothing written, unless `--discard-live`.
+
+`swap <name> [--best] [--discard-live]`:
+1. Save the outgoing login. Owner is the target: set active, done (`alreadyActive`).
+2. `write(target.auth, liveTextRead)`; on `CodexChangedError` repeat from 1 (3 tries).
+3. Wait `recheckMs` (1.5 s) and re-read. Equal to what was written: done. The
+   target's identity: its own refresh, saved into the target, done. The owner's
+   identity: a running session's write-back, saved into the owner, rewrite the
+   target and recheck (3 rounds, then error with active unchanged). Anyone else or
+   a deleted file: error, file left in place, active unchanged.
+4. Set active; list running Codex pids (`ps`, argv0 basename `codex` or node running
+   `@openai/codex/bin/codex.js`, not `login`/`logout`). They keep the old account
+   until restarted: Codex refuses a reloaded login whose account id changed.
+`--best`: rank every account with `rankAccounts`/`pickBest` (§ usage), candidates
+from `toCandidate`.
+
+`logout`: save the outgoing login (no `--discard-live`), then delete `auth.json`
+over the text read (3 tries), active = null. No revoke: `codex logout` and `codex
+login` both revoke the live login first (`logout_with_revoke`,
+`clear_existing_auth_before_login`), which would end the saved copy.
+
+Refresh (`oauth.ts`): POST `https://auth.openai.com/oauth/token`, JSON
+`{grant_type: "refresh_token", client_id: "app_EMoamEEZ73f0CkXaXp7hrann",
+refresh_token}`. The response's tokens replace only those present; `last_refresh`
+is stamped. Refresh tokens are single-use, so the live login is never refreshed.
+A saved copy is saved back only if its refresh token is unchanged since the read.
+
+`health [name...] [--offline]`: per record: identity of the live login = `live`
+(saved copy updated from the live file if it differs; never refreshed). Others:
+access token missing or within 5 min of expiry, refresh (fail = `needs-login`,
+then `refreshed`); else `fresh`. A refresh runs under the vault lock after
+re-reading the record and the live file: the account became live (nothing
+refreshed, row `live`), or newer tokens were saved meanwhile (used as they are).
+A refresh token spent once in a pass is not spent again (two names, one login:
+both get the new tokens). Unless offline, probe usage; a 401 (only; Codex refreshes
+on 401 alone) on a saved copy refreshes once and retries, then `needs-login`; any
+other failure is a probe error. Exit 1 when any row is `needs-login`.
+
+Usage (`usage.ts`): GET `https://chatgpt.com/backend-api/wham/usage` with
+`authorization: Bearer`, `chatgpt-account-id`, `user-agent: codex-cli`.
+`rate_limit.primary_window`/`secondary_window` `{used_percent,
+limit_window_seconds, reset_after_seconds, reset_at}`: a window of 3 days or more
+is `weekly`, else `short` (observed live: one 7-day `primary_window`, secondary
+null). `limit_reached` or `allowed: false` sets `limitReached`. `toCandidate`:
+`usage.weekly` from the weekly window; a window at 100 % blocks until its reset
+(`limitedUntil`, the latest one); `limitReached` with no window at 100 % blocks
+until the soonest reset.
