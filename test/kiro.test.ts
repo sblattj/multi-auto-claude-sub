@@ -451,9 +451,102 @@ dbTest("kiro swap: Kiro writing the old login back every time ends in an error a
   await twoAccounts(e);
   let k = 0;
   e.deps.sleep = async () => upsert(e.db, "kirocli:social:token", social(`a-again-${k++}`));
-  await assert.rejects(kiroSwap(e.deps, "beta"), /kept writing its old login back/);
+  await assert.rejects(kiroSwap(e.deps, "beta"), /kept writing the old login back/);
   assert.equal((await e.vault.get("alpha"))!.login.auth["kirocli:social:token"], social(`a-again-${k - 1}`));
   assert.equal(await e.vault.activeAccount(), "alpha");
+});
+
+dbTest("kiro swap: the old login's write-back keeps the old account's other rows and state", async () => {
+  // beta (odic + registration + Identity Center state) live, swapping to alpha (social)
+  const e = setup();
+  await twoAccounts(e);
+  e.who.id = B;
+  await kiroSwap(e.deps, "beta");
+  let n = 0;
+  e.deps.sleep = async () => {
+    if (n++ === 0) upsert(e.db, "kirocli:odic:token", odic("b-refreshed"));
+  };
+  await kiroSwap(e.deps, "alpha");
+  assert.deepEqual(accountRows(e.db), { "kirocli:social:token": social("a") });
+  const beta = (await e.vault.get("beta"))!;
+  assert.deepEqual(beta.login.auth, { "kirocli:odic:token": odic("b-refreshed"), "kirocli:odic:device-registration": '{"client_id":"fake"}' });
+  assert.equal(beta.login.state["auth.idc.start-url"]!.value, "https://example.awsapps.com/start");
+});
+
+dbTest("kiro swap: two Identity Center accounts: the old session's refresh is saved without the new account's rows", async () => {
+  const e = setup({ "kirocli:odic:token": odic("x"), "kirocli:odic:device-registration": "REG-X" });
+  setLive(e.db, { "kirocli:odic:token": odic("x"), "kirocli:odic:device-registration": "REG-X" }, { "auth.idc.start-url": "URL-X" });
+  e.who.id = A;
+  await kiroAdd(e.deps, "xx");
+  setLive(e.db, { "kirocli:odic:token": odic("y"), "kirocli:odic:device-registration": "REG-Y" }, { "auth.idc.start-url": "URL-Y" });
+  e.who.id = B;
+  await kiroAdd(e.deps, "yy");
+  setLive(e.db, { "kirocli:odic:token": odic("x"), "kirocli:odic:device-registration": "REG-X" }, { "auth.idc.start-url": "URL-X" });
+  await e.vault.setActive("xx");
+  let n = 0;
+  e.deps.sleep = async () => {
+    if (n++ === 0) upsert(e.db, "kirocli:odic:token", odic("x-refreshed"));
+  };
+  e.who.id = A; // whoami during the recheck: the token is xx's
+  await kiroSwap(e.deps, "yy");
+  assert.deepEqual(accountRows(e.db), { "kirocli:odic:token": odic("y"), "kirocli:odic:device-registration": "REG-Y" });
+  const xx = (await e.vault.get("xx"))!;
+  assert.deepEqual(xx.login.auth, { "kirocli:odic:token": odic("x-refreshed"), "kirocli:odic:device-registration": "REG-X" });
+  assert.deepEqual(xx.login.state, { "auth.idc.start-url": { type: "text", value: "URL-X" } });
+  assert.equal((await e.vault.get("yy"))!.login.auth["kirocli:odic:token"], odic("y"));
+});
+
+dbTest("kiro swap: with --discard-live, the unsaved login's refresh is not saved as the new account", async () => {
+  const e = setup();
+  await twoAccounts(e);
+  await addGamma(e);
+  setLive(e.db, { "kirocli:social:token": social("z", "google") });
+  let n = 0;
+  e.deps.sleep = async () => {
+    if (n++ === 0) upsert(e.db, "kirocli:social:token", social("z2", "google"));
+  };
+  e.who.id = { email: "z@example.com", provider: "Google" };
+  const r = await kiroSwap(e.deps, "gamma", { discardLive: true });
+  assert.equal(accountRows(e.db)["kirocli:social:token"], social("c", "google"));
+  assert.equal((await e.vault.get("gamma"))!.login.auth["kirocli:social:token"], social("c", "google"));
+  assert.ok(r.warnings.some((w) => /not saved \(--discard-live\)/.test(w)), r.warnings.join("; "));
+});
+
+dbTest("kiro swap: a token row deleted during the recheck is put back, not saved as empty", async () => {
+  const e = setup();
+  await twoAccounts(e);
+  let n = 0;
+  e.deps.sleep = async () => {
+    if (n++ === 0) setLive(e.db, {});
+  };
+  await kiroSwap(e.deps, "beta");
+  assert.equal(accountRows(e.db)["kirocli:odic:token"], odic("b"));
+  assert.equal((await e.vault.get("beta"))!.login.auth["kirocli:odic:token"], odic("b"));
+});
+
+dbTest("kiro swap: giving up after repeated write-backs leaves the new account installed and names --discard-live", async () => {
+  const e = setup();
+  await twoAccounts(e);
+  let k = 0;
+  e.deps.sleep = async () => upsert(e.db, "kirocli:social:token", social(`a-again-${k++}`));
+  await assert.rejects(kiroSwap(e.deps, "beta"), /--discard-live/);
+  assert.deepEqual(Object.keys(accountRows(e.db)).sort(), ["kirocli:odic:device-registration", "kirocli:odic:token"]);
+  e.deps.sleep = async () => {};
+  await kiroSwap(e.deps, "beta", { discardLive: true }); // the way out the error names works
+  assert.equal(await e.vault.activeAccount(), "beta");
+});
+
+dbTest("kiro logout: a session writing its token back after the clear is saved and cleared again", async () => {
+  const e = setup();
+  await twoAccounts(e);
+  let n = 0;
+  e.deps.sleep = async () => {
+    if (n++ === 0) upsert(e.db, "kirocli:social:token", social("a-late"));
+  };
+  await kiroLogout(e.deps);
+  assert.deepEqual(accountRows(e.db), {});
+  assert.equal((await e.vault.get("alpha"))!.login.auth["kirocli:social:token"], social("a-late"));
+  assert.equal(await e.vault.activeAccount(), null);
 });
 
 dbTest("kiro swap: reports running sessions and when their token expires", async () => {

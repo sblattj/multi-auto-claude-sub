@@ -381,9 +381,11 @@ the rows, and if they changed, by asking `kiro-cli whoami`. A login made outside
 macsub stops the swap with nothing changed; save it with `macsub kiro add <name>`,
 or pass `--discard-live` to drop it. The write only goes ahead if the rows are still
 the ones macsub read, so a token Kiro refreshes in the meantime is saved, not lost.
-About 1.5 seconds after the write macsub looks again: if a running session wrote the
-old account's token back, that token is saved into the old account and the swap is
-redone; if the new account's own session refreshed it, the new copy is kept.
+About 1.5 seconds after the write macsub looks again. Each row that changed since
+its write goes to the account whose session wrote it: a token the old session wrote
+back is laid over the old account's saved copy and the swap is redone, and a refresh
+by the new account's own session is kept. When both accounts sign in the same way,
+`kiro-cli whoami` decides. `macsub kiro logout` does the same check after clearing.
 
 Running sessions: new `kiro-cli` sessions use the swapped account at once. A
 running `kiro-cli chat` keeps its current access token in memory and re-reads the
@@ -392,13 +394,16 @@ expires (Kiro access tokens last about an hour). This was observed, not document
 by Kiro. `macsub kiro swap` prints the running sessions' pids and the time they
 move over. To move one now, quit it and run `kiro-cli chat --resume`. If
 `macsub kiro current` ever shows a login that isn't the active account, a session
-switched it back; swap again.
+switched it back; swap again. If a session keeps writing its login back, the swap
+stops with an error after saving every copy; quit the running sessions and run the
+`macsub kiro swap <name> --discard-live` it suggests.
 
 Notes:
 
 - Needs Node 22.13 or newer (`node:sqlite`). The Claude commands don't need it.
-- Account names are letters, digits, `-` and `_`. `macsub kiro add` refuses to
-  replace a saved account with a different login unless you pass `--force`.
+- Account names are letters, digits, `-` and `_`. `macsub kiro add` on an existing
+  name refreshes it when `kiro-cli whoami` shows the same account, and refuses a
+  different or unconfirmed account unless you pass `--force`.
 - macsub runs `kiro-cli whoami` with `KIRO_API_KEY` removed and never passes a token
   on a command line. Vault files are 0600 under `~/.macsub/kiro/`.
   `MACSUB_KIRO_CLI` points at another `kiro-cli` binary. With `MACSUB_KIRO_DB` set,

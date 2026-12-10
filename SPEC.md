@@ -455,16 +455,18 @@ or whoami failing: refuse with nothing written, unless `--discard-live`.
 1. Save the outgoing login. Owner is the target: set active, done (`alreadyActive`).
 2. `write(target, liveRowsRead)`; on `KiroChangedError` repeat from 1 (3 tries).
 3. Wait `recheckMs` (1.5 s) and re-read. Equal to what was written: done. Else
-   split the rows by the target's methods:
-   - rows of other methods: the old session wrote back. Save just those rows (with
-     the outgoing state rows) into the owner; the target-method rows, if they hold
-     a token, are the target's own refresh and replace its saved copy; rewrite.
-   - only target-method rows, owner shares no method with the target: the target's
-     own refresh. Save it into the target, done.
-   - only target-method rows, owner shares the method: whoami. The target: as
-     above. The owner: save into the owner and rewrite. Anyone else, or whoami
-     failing: error saying the rows were left in place; active not changed.
-   Rewrites use `write(next, rowsJustRead)`. After 2 rewrites: error, latest copy saved.
+   take the rows that differ from what was written (deleted rows are ignored; the
+   rewrite restores them) and sort each by its method: only the outgoing login
+   uses it, its session wrote back; only the installed login uses it, the target's
+   own refresh; both use it, whoami decides (the target: refresh; the owner, or
+   any identity when there is no owner (`--discard-live`): write-back; anyone
+   else, or whoami failing: error, rows left in place, active unchanged); neither
+   uses it: dropped with a warning. Write-back rows are laid over the owner's
+   newest saved login, keeping its other rows and state (not saved without an
+   owner). Refresh rows are laid over the installed login and saved into the
+   target. If the result equals the live rows: done; else `write(result,
+   rowsJustRead)` and check again. On the third rewrite: write the result once
+   more, then error naming `swap <name> --discard-live`; active unchanged.
 4. Set active. Report running `kiro-cli chat` pids (`ps -axww -o pid=,command=`;
    argv0 basename `kiro-cli` with a `chat` argument, or `kiro-cli-chat`) and the
    outgoing access-token expiry: a running session calls the peer's `refreshToken`
@@ -472,7 +474,8 @@ or whoami failing: refuse with nothing written, unless `--discard-live`.
    (observed, not documented).
 
 `logout`: save the outgoing login (never `--discard-live`), `write(EMPTY, liveRowsRead)`
-(3 tries), set active to null. Unlike `kiro-cli logout` it makes no server call.
+(3 tries), then the same recheck: rows that reappear are laid over the owner's
+saved login and cleared again (error on the third), then set active to null. Unlike `kiro-cli logout` it makes no server call.
 
 Bare `swap`: exactly two records, the non-active one. `rm` clears `activeAccount`
 when it names the removed record. `current` exits 2 when the live login's whoami

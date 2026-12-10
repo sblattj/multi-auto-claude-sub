@@ -11,7 +11,7 @@ import {
   type KiroLogin,
   accessExpiry,
   hasLogin,
-  pickMethods,
+  methodOf,
   sameLogin,
   tokenMethods,
 } from "./store.js";
@@ -157,6 +157,67 @@ async function saveOutgoing(deps: KiroDeps, active: string | null, discardLive: 
   return { live, owner };
 }
 
+interface Changes {
+  /** rows the outgoing login's session wrote */
+  toOwner: Record<string, string>;
+  /** rows the new account's session wrote */
+  toTarget: Record<string, string>;
+  /** rows of a method neither login uses */
+  stray: string[];
+}
+
+/** Rows of `after` that differ from what macsub wrote, sorted by who wrote them:
+ *  a method only the outgoing login uses is its write-back, a method only the
+ *  installed login uses is the new account's refresh, and a method both use
+ *  is settled by kiro-cli whoami. Deleted rows are ignored (the rewrite puts
+ *  them back). */
+async function splitChanges(
+  deps: KiroDeps,
+  after: KiroLogin,
+  installed: KiroLogin,
+  outMethods: Set<string>,
+  target: KiroRecord,
+  owner: KiroRecord | null,
+  toName: string,
+): Promise<Changes> {
+  const inMethods = new Set(Object.keys(installed.auth).map(methodOf));
+  const res: Changes = { toOwner: {}, toTarget: {}, stray: [] };
+  const both: Record<string, string> = {};
+  for (const [k, v] of Object.entries(after.auth)) {
+    if (installed.auth[k] === v) continue;
+    const m = methodOf(k);
+    if (outMethods.has(m) && inMethods.has(m)) both[k] = v;
+    else if (outMethods.has(m)) res.toOwner[k] = v;
+    else if (inMethods.has(m)) res.toTarget[k] = v;
+    else res.stray.push(k);
+  }
+  if (Object.keys(both).length === 0) return res;
+  let id: KiroIdentity;
+  try {
+    id = await deps.whoami();
+  } catch (e) {
+    throw new Error(
+      `macsub wrote "${toName}" into Kiro, then Kiro changed the login again and kiro-cli whoami failed (${(e as Error).message}). ` +
+        "The new rows were left in place and the active account was not changed; check with macsub kiro current",
+    );
+  }
+  if (sameIdentity(id, target.identity)) Object.assign(res.toTarget, both);
+  else if (owner === null || sameIdentity(id, owner.identity)) Object.assign(res.toOwner, both);
+  else {
+    throw new Error(
+      `macsub wrote "${toName}" into Kiro, then Kiro wrote a login back that is neither "${toName}" nor "${owner.name}" (${describe(id)}). ` +
+        "It was left in place and the active account was not changed; check with macsub kiro current",
+    );
+  }
+  return res;
+}
+
+/** lay `rows` over the account's newest saved login, keeping its other rows and state */
+async function saveOverlay(deps: KiroDeps, rec: KiroRecord, rows: Record<string, string>): Promise<void> {
+  const fresh = (await deps.vault.get(rec.name)) ?? rec;
+  await deps.vault.save(stamp(deps, fresh, { auth: { ...fresh.login.auth, ...rows }, state: fresh.login.state }));
+}
+
 /* ---------------------------------------------------------------- swap */
 
 export interface SwapOpts {
@@ -211,64 +272,43 @@ async function swapLocked(deps: KiroDeps, toName: string, opts: SwapOpts): Promi
   const runningMoveBy = out.live && hasLogin(out.live) ? accessExpiry(out.live) : null;
 
   // 2. a running session may have been refreshing when we wrote: look again
-  //    shortly. Rows of a method the target doesn't use are the old login
-  //    written back; rows of the target's methods are its own refresh (or, when
-  //    both accounts use one method, either: whoami decides).
+  //    shortly, and sort each row that changed since our write by who wrote it.
   let installed = target.login;
-  const tm = tokenMethods(target.login);
-  const sharesMethod = owner !== null && tokenMethods(owner.login).some((m) => tm.includes(m));
+  const outMethods = new Set(Object.keys(out.live?.auth ?? {}).map(methodOf));
   for (let rewrites = 0; ; ) {
     await (deps.sleep ?? defaultSleep)(deps.recheckMs ?? 1500);
     const after = await deps.store.read();
-    if (after && sameLogin(after, installed)) break;
     if (!after) throw new Error(`the Kiro database disappeared during the swap (${deps.store.dbPath})`);
-    const foreign = pickMethods(after.auth, tm, false);
-    const own = pickMethods(after.auth, tm, true);
-    let next: KiroLogin;
-    if (Object.keys(foreign).length > 0) {
-      const back: KiroLogin = { auth: foreign, state: out.live?.state ?? {} };
-      if (owner) await deps.vault.save(stamp(deps, (await deps.vault.get(owner.name)) ?? owner, back));
+    if (sameLogin(after, installed)) break;
+    const split = await splitChanges(deps, after, installed, outMethods, target, owner, toName);
+    if (Object.keys(split.toOwner).length > 0) {
+      if (owner) await saveOverlay(deps, owner, split.toOwner);
       else warnings.push("Kiro wrote the old login back during the swap; it was not saved (--discard-live)");
-      next = hasLogin({ auth: own, state: {} }) ? { auth: own, state: installed.state } : installed;
-      if (!sameLogin(next, installed)) {
-        target = stamp(deps, target, next);
-        await deps.vault.save(target);
-      }
-    } else {
-      let isTarget = !sharesMethod;
-      if (sharesMethod) {
-        let id: KiroIdentity;
-        try {
-          id = await deps.whoami();
-        } catch (e) {
-          throw new Error(
-            `macsub wrote "${toName}" into Kiro, then Kiro changed the login again and kiro-cli whoami failed (${(e as Error).message}). ` +
-              "The new rows were left in place and the active account was not changed; check with macsub kiro current",
-          );
-        }
-        if (sameIdentity(id, target.identity)) isTarget = true;
-        else if (owner && sameIdentity(id, owner.identity)) isTarget = false;
-        else {
-          throw new Error(
-            `macsub wrote "${toName}" into Kiro, then Kiro wrote a login back that is neither "${toName}" nor "${owner?.name ?? "?"}" (${describe(id)}). ` +
-              "It was left in place and the active account was not changed; check with macsub kiro current",
-          );
-        }
-      }
-      if (isTarget) {
-        // the new account's own session refreshed it: keep that copy
-        target = stamp(deps, target, after);
-        await deps.vault.save(target);
-        installed = after;
-        break;
-      }
-      await deps.vault.save(stamp(deps, (await deps.vault.get(owner!.name)) ?? owner!, after));
-      next = installed;
+    }
+    if (split.stray.length > 0) warnings.push(`dropped Kiro rows written during the swap that belong to neither account (${split.stray.join(", ")})`);
+    const next: KiroLogin = { auth: { ...installed.auth, ...split.toTarget }, state: installed.state };
+    if (Object.keys(split.toTarget).length > 0) {
+      target = stamp(deps, target, next);
+      await deps.vault.save(target);
+    }
+    if (sameLogin(after, next)) {
+      // only the new account's own session refreshed it: keep that copy
+      installed = next;
+      break;
     }
     if (++rewrites > 2) {
+      let restored = false;
+      try {
+        await deps.store.write(next, after);
+        restored = true;
+      } catch {
+        /* reported below */
+      }
       throw new Error(
-        `Kiro kept writing its old login back after macsub wrote "${toName}"; the latest copy was saved. ` +
-          "Quit running kiro-cli sessions, then run macsub kiro swap again",
+        `Kiro kept writing the old login back after macsub wrote "${toName}"; every copy it wrote was saved under its account` +
+          (restored ? ` and "${toName}" was written once more` : "") +
+          `. The active account was not changed. Quit running kiro-cli chat sessions, then run \`macsub kiro swap ${toName} --discard-live\` ` +
+          "(safe here: what Kiro holds is already saved)",
       );
     }
     try {
@@ -297,20 +337,41 @@ async function swapLocked(deps: KiroDeps, toName: string, opts: SwapOpts): Promi
 export async function kiroLogout(deps: KiroDeps): Promise<{ savedAs: string | null }> {
   return deps.vault.withLock(async () => {
     const active = await deps.vault.activeAccount();
+    let out: Outgoing;
     for (let tries = 1; ; tries++) {
-      const out = await saveOutgoing(deps, active, false, []);
+      out = await saveOutgoing(deps, active, false, []);
       if (!out.live || !hasLogin(out.live)) {
         await deps.vault.setActive(null);
         return { savedAs: null };
       }
       try {
         await deps.store.write(EMPTY_LOGIN, out.live);
-        await deps.vault.setActive(null);
-        return { savedAs: out.owner?.name ?? null };
+        break;
       } catch (e) {
         if (!(e instanceof KiroChangedError) || tries >= MAX_TRIES) throw e;
       }
     }
+    // a running session refreshing as we cleared writes its token back: save it, clear again
+    const owner = out.owner;
+    for (let rewrites = 0; ; ) {
+      await (deps.sleep ?? defaultSleep)(deps.recheckMs ?? 1500);
+      const after = await deps.store.read();
+      if (!after || !hasLogin(after)) break;
+      if (owner) await saveOverlay(deps, owner, after.auth);
+      if (++rewrites > 2) {
+        throw new Error(
+          `a running kiro-cli session kept writing its login back after macsub cleared it; it was saved as "${owner?.name ?? "?"}". ` +
+            "Quit running kiro-cli chat sessions, then run macsub kiro logout again",
+        );
+      }
+      try {
+        await deps.store.write(EMPTY_LOGIN, after);
+      } catch (e) {
+        if (!(e instanceof KiroChangedError)) throw e;
+      }
+    }
+    await deps.vault.setActive(null);
+    return { savedAs: owner?.name ?? null };
   });
 }
 
