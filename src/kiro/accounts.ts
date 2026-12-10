@@ -164,6 +164,8 @@ interface Changes {
   toTarget: Record<string, string>;
   /** rows of a method neither login uses */
   stray: string[];
+  /** the live rows the split was made from (re-read after whoami, which may refresh a token) */
+  after: KiroLogin;
 }
 
 /** Rows of `after` that differ from what macsub wrote, sorted by who wrote them:
@@ -181,16 +183,20 @@ async function splitChanges(
   toName: string,
 ): Promise<Changes> {
   const inMethods = new Set(Object.keys(installed.auth).map(methodOf));
-  const res: Changes = { toOwner: {}, toTarget: {}, stray: [] };
-  const both: Record<string, string> = {};
-  for (const [k, v] of Object.entries(after.auth)) {
-    if (installed.auth[k] === v) continue;
-    const m = methodOf(k);
-    if (outMethods.has(m) && inMethods.has(m)) both[k] = v;
-    else if (outMethods.has(m)) res.toOwner[k] = v;
-    else if (inMethods.has(m)) res.toTarget[k] = v;
-    else res.stray.push(k);
-  }
+  const split = (rows: KiroLogin) => {
+    const res: Changes = { toOwner: {}, toTarget: {}, stray: [], after: rows };
+    const both: Record<string, string> = {};
+    for (const [k, v] of Object.entries(rows.auth)) {
+      if (installed.auth[k] === v) continue;
+      const m = methodOf(k);
+      if (outMethods.has(m) && inMethods.has(m)) both[k] = v;
+      else if (outMethods.has(m)) res.toOwner[k] = v;
+      else if (inMethods.has(m)) res.toTarget[k] = v;
+      else res.stray.push(k);
+    }
+    return { res, both };
+  };
+  let { res, both } = split(after);
   if (Object.keys(both).length === 0) return res;
   let id: KiroIdentity;
   try {
@@ -201,6 +207,10 @@ async function splitChanges(
         "The new rows were left in place and the active account was not changed; check with macsub kiro current",
     );
   }
+  // whoami may have refreshed the token it was asked about: split the newest rows
+  const reread = await deps.store.read();
+  if (!reread) throw new Error(`the Kiro database disappeared during the swap (${deps.store.dbPath})`);
+  ({ res, both } = split(reread));
   if (sameIdentity(id, target.identity)) Object.assign(res.toTarget, both);
   else if (owner === null || sameIdentity(id, owner.identity)) Object.assign(res.toOwner, both);
   else {
@@ -281,6 +291,7 @@ async function swapLocked(deps: KiroDeps, toName: string, opts: SwapOpts): Promi
     if (!after) throw new Error(`the Kiro database disappeared during the swap (${deps.store.dbPath})`);
     if (sameLogin(after, installed)) break;
     const split = await splitChanges(deps, after, installed, outMethods, target, owner, toName);
+    const seen = split.after;
     if (Object.keys(split.toOwner).length > 0) {
       if (owner) await saveOverlay(deps, owner, split.toOwner);
       else warnings.push("Kiro wrote the old login back during the swap; it was not saved (--discard-live)");
@@ -291,7 +302,7 @@ async function swapLocked(deps: KiroDeps, toName: string, opts: SwapOpts): Promi
       target = stamp(deps, target, next);
       await deps.vault.save(target);
     }
-    if (sameLogin(after, next)) {
+    if (sameLogin(seen, next)) {
       // only the new account's own session refreshed it: keep that copy
       installed = next;
       break;
@@ -299,20 +310,21 @@ async function swapLocked(deps: KiroDeps, toName: string, opts: SwapOpts): Promi
     if (++rewrites > 2) {
       let restored = false;
       try {
-        await deps.store.write(next, after);
+        await deps.store.write(next, seen);
         restored = true;
       } catch {
         /* reported below */
       }
       throw new Error(
-        `Kiro kept writing the old login back after macsub wrote "${toName}"; every copy it wrote was saved under its account` +
-          (restored ? ` and "${toName}" was written once more` : "") +
-          `. The active account was not changed. Quit running kiro-cli chat sessions, then run \`macsub kiro swap ${toName} --discard-live\` ` +
-          "(safe here: what Kiro holds is already saved)",
+        restored
+          ? `Kiro kept writing the old login back after macsub wrote "${toName}"; every copy it wrote was saved under its account and "${toName}" was written once more. ` +
+              `The active account was not changed. Quit running kiro-cli chat sessions, then run \`macsub kiro swap ${toName} --discard-live\` (safe here: what Kiro holds is already saved)`
+          : `Kiro kept writing the old login back after macsub wrote "${toName}", and changed it again on the last try, so its newest rows may not be saved. ` +
+              `The active account was not changed. Quit running kiro-cli chat sessions, then run \`macsub kiro swap ${toName}\` (without --discard-live)`,
       );
     }
     try {
-      await deps.store.write(next, after);
+      await deps.store.write(next, seen);
       installed = next;
     } catch (e) {
       if (!(e instanceof KiroChangedError)) throw e;

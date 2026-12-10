@@ -496,6 +496,26 @@ dbTest("kiro swap: two Identity Center accounts: the old session's refresh is sa
   assert.equal((await e.vault.get("yy"))!.login.auth["kirocli:odic:token"], odic("y"));
 });
 
+dbTest("kiro swap: same method: a token whoami refreshes during the recheck is the one saved", async () => {
+  const e = setup();
+  await addGamma(e);
+  let n = 0;
+  e.deps.sleep = async () => {
+    if (n++ === 0) upsert(e.db, "kirocli:social:token", social("a-written-back"));
+  };
+  let calls = 0;
+  e.deps.whoami = async () => {
+    // one whoami is enough: a second call would mean the first pass missed the refresh
+    if (calls++ > 0) throw new Error("whoami asked twice");
+    upsert(e.db, "kirocli:social:token", social("a-by-whoami"));
+    return A;
+  };
+  await kiroSwap(e.deps, "gamma");
+  assert.equal(calls, 1);
+  assert.equal((await e.vault.get("alpha"))!.login.auth["kirocli:social:token"], social("a-by-whoami"));
+  assert.equal(accountRows(e.db)["kirocli:social:token"], social("c", "google"));
+});
+
 dbTest("kiro swap: with --discard-live, the unsaved login's refresh is not saved as the new account", async () => {
   const e = setup();
   await twoAccounts(e);
