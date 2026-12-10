@@ -16,10 +16,43 @@ export function kiroCliBin(env: NodeJS.ProcessEnv = process.env): string {
   return typeof v === "string" && v.length > 0 ? v : "kiro-cli";
 }
 
+const ANSI_RE = /\x1b\[[0-9;?]*[A-Za-z]/g;
+
+/** The first complete JSON object in `text` (string-aware brace matching), or
+ *  null. kiro-cli prints a `Profile:` block after the JSON for Identity Center
+ *  logins (#18), so the whole output is not JSON. */
+export function firstJsonObject(text: string): string | null {
+  const s = text.replace(ANSI_RE, "");
+  for (let start = s.indexOf("{"); start !== -1; start = s.indexOf("{", start + 1)) {
+    let depth = 0;
+    let inStr = false;
+    for (let i = start; i < s.length; i++) {
+      const c = s[i];
+      if (inStr) {
+        if (c === "\\") i++;
+        else if (c === '"') inStr = false;
+      } else if (c === '"') inStr = true;
+      else if (c === "{") depth++;
+      else if (c === "}" && --depth === 0) {
+        const cand = s.slice(start, i + 1);
+        try {
+          JSON.parse(cand);
+          return cand;
+        } catch {
+          break;
+        }
+      }
+    }
+  }
+  return null;
+}
+
 export function parseWhoami(stdout: string): KiroIdentity {
+  const json = firstJsonObject(stdout);
   let obj: { email?: unknown; provider?: unknown; accountType?: unknown };
   try {
-    obj = JSON.parse(stdout.trim()) as typeof obj;
+    if (json === null) throw new Error("no JSON");
+    obj = JSON.parse(json) as typeof obj;
   } catch {
     throw new Error("kiro-cli whoami did not print JSON (not logged in?)");
   }
@@ -46,7 +79,7 @@ export function cliWhoami(env: NodeJS.ProcessEnv = process.env, timeoutMs = 20_0
       }));
     } catch (e) {
       const err = e as { stdout?: string; code?: unknown; message?: string };
-      if (typeof err.stdout === "string" && err.stdout.trim().startsWith("{")) return parseWhoami(err.stdout);
+      if (typeof err.stdout === "string" && firstJsonObject(err.stdout) !== null) return parseWhoami(err.stdout);
       throw new Error(`kiro-cli whoami failed: ${err.code === "ENOENT" ? "kiro-cli not found on PATH" : (err.message ?? String(e)).split("\n")[0]}`);
     }
     return parseWhoami(stdout);

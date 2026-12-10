@@ -5,7 +5,8 @@ import { log } from "../util/log.js";
 import { KiroStore, accessExpiry, hasLogin, kiroDbPath, loginMethod } from "./store.js";
 import { KiroVault, kiroVaultHome } from "./vault.js";
 import { cliWhoami, psKiroSessions } from "./cli-probe.js";
-import { type KiroDeps, kiroAdd, kiroLogout, kiroSwap, kiroToggleTarget } from "./accounts.js";
+import { type KiroDeps, backfillIdentity, kiroAdd, kiroLogout, kiroSwap, kiroToggleTarget } from "./accounts.js";
+import { sameLogin } from "./store.js";
 
 export const KIRO_HELP = `macsub kiro: switch between Kiro CLI accounts
 
@@ -116,9 +117,20 @@ export async function runKiro(args: string[], deps: KiroDeps = defaultKiroDeps()
         return 2;
       }
       try {
+        let rec = active ? await deps.vault.get(active) : null;
+        if (rec && !rec.identity && sameLogin(rec.login, live!)) {
+          // saved without an email (#18): fill it in while its own rows are live
+          const filled = await deps.vault.withLock(async () => {
+            const now = await deps.store.read();
+            return now && sameLogin(rec!.login, now) ? (await backfillIdentity(deps, rec!, now)).owner : null;
+          });
+          if (filled?.identity) {
+            rec = filled;
+            log.info(`saved the email ${filled.identity.email} for "${filled.name}"`);
+          }
+        }
         const id = await deps.whoami();
         log.info(`kiro-cli login: ${id.email}${id.provider ? ` via ${id.provider}` : ""}`);
-        const rec = active ? await deps.vault.get(active) : null;
         if (rec?.identity && rec.identity.email.toLowerCase() !== id.email.toLowerCase()) {
           log.warn(`the live login is not "${active}" (${rec.identity.email}); it was changed outside macsub`);
           return 2;

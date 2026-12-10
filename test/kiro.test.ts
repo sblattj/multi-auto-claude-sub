@@ -42,6 +42,8 @@ const IDC_STATE = {
 const A: KiroIdentity = { email: "a@example.com", provider: "Github" };
 const B: KiroIdentity = { email: "b@example.com", provider: "BuilderId" };
 const C: KiroIdentity = { email: "c@example.com", provider: "Google" };
+/** what kiro-cli 3.x prints after the JSON of `whoami -f json` for an Identity Center login (#18; made-up values) */
+const PROFILE_BLOCK = "\nProfile:\nfake-profile\narn:aws:codewhisperer:us-east-1:000000000000:profile/FAKE\n\n";
 
 interface Env {
   dir: string;
@@ -664,6 +666,14 @@ test("kiro probes: whoami JSON parsing and kiro-cli chat process matching", () =
     accountType: "x",
   });
   assert.throws(() => parseWhoami("Not logged in"), /not logged in/);
+  // #18: kiro-cli prints a Profile: block after the JSON for Identity Center logins
+  assert.deepEqual(parseWhoami('{"accountType":"IamIdentityCenter","provider":"Internal","email":"a@example.com"}' + PROFILE_BLOCK), {
+    email: "a@example.com",
+    provider: "Internal",
+    accountType: "IamIdentityCenter",
+  });
+  assert.equal(parseWhoami('\x1b[1m{"email":"a@example.com","provider":"x {y}"}\x1b[0m\nProfile:\n{odd}\n').provider, "x {y}");
+  assert.throws(() => parseWhoami("Profile:\nfake-profile\n"), /did not print JSON/);
   const ps = [
     "  101 /Users/u/.local/bin/kiro-cli chat",
     "  102 kiro-cli chat --resume",
@@ -686,6 +696,20 @@ test("kiro probes: whoami runs the configured binary with KIRO_API_KEY removed a
   const id = await cliWhoami({ PATH: "/usr/bin:/bin", MACSUB_KIRO_CLI: bin, KIRO_API_KEY: "secret" })();
   assert.equal(id.email, "none", "KIRO_API_KEY must not reach kiro-cli");
   assert.equal(id.provider, "whoami --format json");
+});
+
+test("kiro probes: whoami reads the email when kiro-cli prints a Profile: block after the JSON (#18)", async () => {
+  const dir = mkdtempSync(join(TMP, "macsub-kiro-bin-"));
+  const bin = join(dir, "kiro-cli");
+  const out = '{"accountType":"IamIdentityCenter","provider":"Internal","email":"a@example.com"}' + PROFILE_BLOCK;
+  writeFileSync(join(dir, "out.txt"), out);
+  writeFileSync(bin, `#!/bin/sh\ncat "${join(dir, "out.txt")}"\n`);
+  chmodSync(bin, 0o755);
+  const id = await cliWhoami({ PATH: "/usr/bin:/bin", MACSUB_KIRO_CLI: bin })();
+  assert.equal(id.email, "a@example.com");
+  // and when kiro-cli exits non-zero after printing it
+  writeFileSync(bin, `#!/bin/sh\ncat "${join(dir, "out.txt")}"\nexit 3\n`);
+  assert.equal((await cliWhoami({ PATH: "/usr/bin:/bin", MACSUB_KIRO_CLI: bin })()).email, "a@example.com");
 });
 
 dbTest("kiro CLI end to end on a stub home: add, ls, swap, current, logout", async () => {
@@ -746,6 +770,92 @@ dbTest("kiro CLI end to end on a stub home: add, ls, swap, current, logout", asy
   r = await run("add", "bad name");
   assert.equal(r.code, 1);
   assert.doesNotMatch(all + readFileSync(join(e.dir, ".macsub", "kiro", "config.json"), "utf8"), /fake-access|fake-refresh/, "no tokens printed by any command");
+});
+
+dbTest("kiro CLI with a Profile: block after whoami's JSON: add saves the email and a swap checks a rotated login (#18)", async () => {
+  const e = setup();
+  const binDir = mkdtempSync(join(TMP, "macsub-kiro-bin-"));
+  const bin = join(binDir, "kiro-cli");
+  const whoFile = join(binDir, "who.txt");
+  writeFileSync(bin, `#!/bin/sh\ncat "${whoFile}"\n`);
+  chmodSync(bin, 0o755);
+  const env: NodeJS.ProcessEnv = {
+    HOME: e.dir,
+    PATH: `${binDir}:/usr/bin:/bin`,
+    MACSUB_HOME: join(e.dir, ".macsub"),
+    MACSUB_KIRO_DB: e.db,
+    MACSUB_KIRO_CLI: bin,
+    TMPDIR: TMP,
+  };
+  const run = async (...args: string[]) => {
+    try {
+      const { stdout, stderr } = await execFileP(process.execPath, ["--import", "tsx", "src/cli.ts", "kiro", ...args], { env, encoding: "utf8" });
+      return { code: 0, out: stdout + stderr };
+    } catch (err) {
+      const x = err as { code: number; stdout: string; stderr: string };
+      return { code: x.code, out: x.stdout + x.stderr };
+    }
+  };
+  writeFileSync(whoFile, '{"accountType":"IamIdentityCenter","provider":"Internal","email":"a@example.com"}' + PROFILE_BLOCK);
+  let r = await run("add", "alpha");
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /saved Kiro account "alpha" \(a@example\.com,/);
+  assert.equal((await e.vault.get("alpha"))!.identity?.email, "a@example.com");
+  setLive(e.db, { "kirocli:odic:token": odic("b") });
+  writeFileSync(whoFile, '{"accountType":"IamIdentityCenter","provider":"Internal","email":"b@example.com"}' + PROFILE_BLOCK);
+  r = await run("add", "beta");
+  assert.equal(r.code, 0, r.out);
+  // Kiro rotates beta's token: the live rows no longer match the vault, so the swap must ask whoami whose they are
+  upsert(e.db, "kirocli:odic:token", odic("b-rotated"));
+  r = await run("swap", "alpha");
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /Kiro: beta → alpha/);
+  assert.equal((await e.vault.get("beta"))!.login.auth["kirocli:odic:token"], odic("b-rotated"));
+  writeFileSync(whoFile, '{"accountType":"IamIdentityCenter","provider":"Internal","email":"a@example.com"}' + PROFILE_BLOCK);
+  r = await run("current");
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /kiro-cli login: a@example\.com via Internal/);
+});
+
+dbTest("kiro swap: an account saved without an email gets it from whoami when its unchanged rows go out (#18)", async () => {
+  const e = setup();
+  e.who.id = new Error("kiro-cli whoami did not print JSON (not logged in?)"); // what 0.5.0 saw
+  await kiroAdd(e.deps, "alpha");
+  assert.equal((await e.vault.get("alpha"))!.identity, null);
+  setLive(e.db, { "kirocli:odic:token": odic("b") }, IDC_STATE);
+  e.who.id = B;
+  await kiroAdd(e.deps, "beta");
+  setLive(e.db, { "kirocli:social:token": social("a") }, { "api.codewhisperer.profile": PROFILE });
+  await e.vault.setActive("alpha");
+  e.who.id = A;
+  const r = await kiroSwap(e.deps, "beta");
+  assert.equal(r.savedLiveAs, "alpha");
+  assert.deepEqual((await e.vault.get("alpha"))!.identity, A);
+  // whoami down: the swap still goes through on the exact match, identity stays unknown
+  const f = setup();
+  f.who.id = new Error("offline");
+  await kiroAdd(f.deps, "alpha");
+  setLive(f.db, { "kirocli:odic:token": odic("b") }, IDC_STATE);
+  await kiroAdd(f.deps, "beta");
+  setLive(f.db, { "kirocli:social:token": social("a") }, { "api.codewhisperer.profile": PROFILE });
+  await f.vault.setActive("alpha");
+  assert.equal((await kiroSwap(f.deps, "beta")).savedLiveAs, "alpha");
+  assert.equal((await f.vault.get("alpha"))!.identity, null);
+});
+
+dbTest("kiro current: fills in the email of the active account saved without one, when the live rows are its own (#18)", async () => {
+  const e = setup();
+  e.who.id = new Error("kiro-cli whoami did not print JSON (not logged in?)");
+  await kiroAdd(e.deps, "alpha");
+  e.who.id = A;
+  const orig = console.log;
+  console.log = () => {};
+  try {
+    assert.equal(await runKiro(["current"], e.deps), 0);
+  } finally {
+    console.log = orig;
+  }
+  assert.deepEqual((await e.vault.get("alpha"))!.identity, A);
 });
 
 dbTest("runKiro help exits 0 and names the running-session behaviour", async () => {

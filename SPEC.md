@@ -440,13 +440,18 @@ so `FileVault.list()` never sees Kiro records. add, swap, logout and rm hold the
 lock dir `<macsubHome>/kiro/lock` (`acquireDirLock`).
 
 `add <name> [--force]`: whoami first (`kiro-cli whoami --format json`, KIRO_API_KEY
-removed, 20 s timeout; it may refresh the token), then read the rows. Needs a live
+removed, 20 s timeout; it may refresh the token; the first JSON object in its
+stdout is read and anything after it ignored, since kiro-cli prints a `Profile:`
+block after the JSON for Identity Center logins, #18), then read the rows. Needs a live
 login with exactly one method. An existing record with other rows is replaced only
 when both identities are known and match, or with `--force`. whoami failing saves
 `identity: null` with a warning (exit 2). Sets active.
 
 Saving the outgoing login (swap, logout): read live rows. A record with identical
-rows owns them. Else (one method only) whoami, re-read the rows (whoami may have
+rows owns them; if that record has `identity: null` (saved by 0.5.0, #18), run
+whoami best effort and, when the re-read rows keep the same methods, save the
+identity and the re-read rows into it (whoami failing changes nothing). `current`
+does the same for the active record when its rows are live. Else (one method only) whoami, re-read the rows (whoami may have
 refreshed them), and the one record whose identity matches owns them (several: the
 active one); its saved copy is replaced with the live rows. No owner, two methods,
 or whoami failing: refuse with nothing written, unless `--discard-live`.

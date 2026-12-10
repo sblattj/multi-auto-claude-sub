@@ -101,7 +101,7 @@ export async function kiroAdd(deps: KiroDeps, name: string, opts: AddOpts = {}):
 
 /* ---------------------------------------------------- the outgoing login */
 
-interface Outgoing {
+export interface Outgoing {
   /** live rows when read (null: no live login) */
   live: KiroLogin | null;
   /** the account they belong to (null: none, or not saved with --discard-live) */
@@ -116,7 +116,10 @@ async function saveOutgoing(deps: KiroDeps, active: string | null, discardLive: 
   if (!hasLogin(live)) return { live, owner: null };
   const recs = await deps.vault.list();
   const exact = recs.find((r) => sameLogin(r.login, live!));
-  if (exact) return { live, owner: exact };
+  if (exact) {
+    if (exact.identity) return { live, owner: exact };
+    return backfillIdentity(deps, exact, live);
+  }
 
   const drop = (why: string): Outgoing => {
     if (!discardLive) throw new Error(why);
@@ -155,6 +158,28 @@ async function saveOutgoing(deps: KiroDeps, active: string | null, discardLive: 
     await deps.vault.save(owner);
   }
   return { live, owner };
+}
+
+/** An account saved without an email (0.5.0 could not read whoami's output
+ *  for Identity Center logins, #18) whose rows are exactly the live ones: ask
+ *  whoami now and save the email, so later swaps can check it. Best effort:
+ *  whoami failing leaves the account as it was. */
+export async function backfillIdentity(deps: KiroDeps, rec: KiroRecord, live: KiroLogin): Promise<Outgoing> {
+  let id: KiroIdentity;
+  try {
+    id = await deps.whoami();
+  } catch {
+    return { live, owner: rec };
+  }
+  // whoami may refresh the token it was asked about: keep the newest rows
+  const after = await deps.store.read();
+  if (!after || !hasLogin(after)) return { live: after, owner: null };
+  // rows from another sign-in method appeared meanwhile: not provably the same login
+  const sameMethods = tokenMethods(after).join() === tokenMethods(live).join();
+  if (!sameMethods) return { live, owner: rec };
+  const owner: KiroRecord = { ...rec, identity: id, login: after, savedAt: (deps.now ?? Date.now)() };
+  await deps.vault.save(owner);
+  return { live: after, owner };
 }
 
 interface Changes {

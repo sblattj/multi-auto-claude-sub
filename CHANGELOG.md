@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.1 - 2026-12-10
+
+- `macsub kiro` reads the email again for Identity Center logins (#18). `kiro-cli
+  whoami --format json` prints a `Profile:` block after the JSON for them, so 0.5.0
+  saved those accounts with no email, and a swap could not check whose login was live
+  once Kiro had rotated its token. macsub now reads the first JSON object and skips
+  the rest.
+- Accounts 0.5.0 saved without an email get it the next time their unchanged login
+  goes out in a swap, or when `macsub kiro current` runs while they are live. If Kiro
+  already rotated the token, `macsub kiro add <name> --force` while it is live.
+
 ## 0.5.0 - 2026-12-09
 
 - New `macsub kiro add|ls|current|swap|logout|rm` switches between Kiro CLI accounts (#17).

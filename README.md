@@ -405,7 +405,13 @@ Notes:
   name refreshes it when `kiro-cli whoami` shows the same account, and refuses a
   different or unconfirmed account unless you pass `--force`.
 - macsub runs `kiro-cli whoami` with `KIRO_API_KEY` removed and never passes a token
-  on a command line. Vault files are 0600 under `~/.macsub/kiro/`.
+  on a command line. It reads the JSON that `whoami --format json` prints and skips
+  the `Profile:` block kiro-cli adds after it for Identity Center logins.
+- Accounts saved with 0.5.0 from an Identity Center login have no email (`?` in
+  `macsub kiro ls`). 0.5.1 fills it in the next time that account's unchanged login
+  goes out in a swap, or when `macsub kiro current` runs while it is live. If Kiro
+  has already rotated its token, run `macsub kiro add <name> --force` while it is
+  the live login. Vault files are 0600 under `~/.macsub/kiro/`.
   `MACSUB_KIRO_CLI` points at another `kiro-cli` binary. With `MACSUB_KIRO_DB` set,
   that binary must read the same database, since macsub asks it who is logged in.
 - The Kiro IDE keeps its own login (`~/.aws/sso/cache/kiro-auth-token.json`);
