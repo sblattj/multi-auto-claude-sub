@@ -77,7 +77,13 @@ stale window.
    - else: atomic write of `.credentials.json` (write tmp, chmod 600, rename).
    - Mirror write to the non-authoritative location too (keep the pair in sync).
 5. `mergeOauthAccount(target.oauthAccount)` into live config.
-6. Update `config.json` → `activeAccount = <name>`; release locks.
+6. Update `config.json` → `activeAccount = <name>`. When the target is a personal
+   gmail account (`gmail.com` / `googlemail.com`), approve the move into it from
+   every other vaulted personal gmail account with both ids known
+   (`approvedAccountMoves[from>to] = true`, §13, read-modify-write under the
+   config lock), so sessions started under those accounts, running or resumed
+   later, go on without Claude Code's account dialog (#20). Other pairs are not
+   approved. A failure here is a warning, never a failed swap. Release locks.
 7. Post-swap (outside locks): run the health ladder (§5) on the installed account.
 
 Before step 1, L1-refresh the target while it is still vault-only (§5): nobody
@@ -373,7 +379,10 @@ session belongs to another account" (Exit / Copy to <account> and continue /
 Continue, and don't ask again). The bypass is `approvedAccountMoves[key] === true`
 in the global config (`~/.claude.json`), key
 `login:<accountUuid>:<organizationUuid>>login:<accountUuid>:<organizationUuid>`
-(from > to), written by "don't ask again". macsub only reads it, lowercased.
+(from > to), written by "don't ask again". The same check runs when a session is
+resumed (its transcript's last `session-owner` row against the signed-in login).
+macsub reads it lowercased, and writes it only in §4 step 6: between vaulted
+personal gmail accounts (#20).
 So a swap can't be "new sessions only": every swap reaches running sessions.
 
 `src/watch.ts`:
@@ -402,7 +411,8 @@ So a swap can't be "new sessions only": every swap reaches running sessions.
      wait (fail closed).
   3. No live session, or `always`: go. `defer`: wait. `approved`, and `always` for an
      early move (§11): go only if every other vaulted account's move to the target is
-     approved. Approvals are read from Claude Code's config, never written; a file
+     approved. Approvals are read from Claude Code's config (only a swap between
+     personal gmail accounts writes them, §4 step 6); a file
      that can't be read approves nothing.
   4. `--dry-run`: wait with reason "dry run".
   A swap records `lastSwapAt`. A wait logs `deferred`. launchd never starts a

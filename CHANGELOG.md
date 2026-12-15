@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.6.1 - 2026-12-15
+
+- A swap between two personal gmail accounts also covers Claude Code sessions that
+  resume after it (fixes #20). Claude Code stops a session started under another
+  account on "This session belongs to another account" unless that move is approved
+  in its config. A swap to a personal gmail account (`gmail.com`, `googlemail.com`)
+  now approves the move into it from every other vaulted gmail account
+  (`approvedAccountMoves`, what "Continue, and don't ask again" stores), keeping
+  every other key in the config. Work accounts and other pairs still get the dialog.
+  If writing the approval fails, the swap still succeeds and says so in a warning.
+
 ## 0.6.0 - 2026-12-10
 
 - New `macsub codex`: Codex CLI (ChatGPT sign-in) accounts, managed like Claude ones

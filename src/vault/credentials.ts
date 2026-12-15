@@ -154,6 +154,47 @@ class PlatformActiveState implements ActiveState {
     );
   }
 
+  /** SPEC §13: store what Claude Code's "Continue, and don't ask again" stores,
+   *  `approvedAccountMoves[key] = true` per key. Read-modify-write under the
+   *  config lock: every other key and every other move stays as it is. */
+  async approveAccountMoves(keys: string[]): Promise<void> {
+    if (keys.length === 0) return;
+    await withConfigLock(
+      async () => {
+        let raw: string | null = null;
+        try {
+          raw = await readFile(this.claudeJsonPath, "utf8");
+        } catch (e) {
+          if (!isEnoent(e)) throw e;
+        }
+        const obj: Record<string, unknown> = raw !== null ? (JSON.parse(raw) as Record<string, unknown>) : {};
+        const prev = obj.approvedAccountMoves;
+        const moves: Record<string, unknown> =
+          typeof prev === "object" && prev !== null && !Array.isArray(prev) ? { ...(prev as Record<string, unknown>) } : {};
+        let changed = false;
+        for (const k of keys) {
+          if (moves[k] !== true) {
+            moves[k] = true;
+            changed = true;
+          }
+        }
+        if (!changed) return;
+        obj.approvedAccountMoves = moves;
+        let mode = 0o600;
+        if (raw !== null) {
+          try {
+            mode = (await stat(this.claudeJsonPath)).mode & 0o777;
+          } catch {
+            // keep 0600 default
+          }
+        }
+        await mkdir(dirname(this.claudeJsonPath), { recursive: true });
+        await writeFileAtomic(this.claudeJsonPath, JSON.stringify(obj, null, 2) + "\n", mode);
+      },
+      { env: this.env, claudeJsonPath: this.claudeJsonPath },
+    );
+  }
+
   private async readClaudeJson(): Promise<Record<string, unknown>> {
     let raw: string;
     try {

@@ -1,5 +1,5 @@
 /** Swap algorithm (SPEC §4): warn → locks → re-vault outgoing → install target
- *  → mergeOauthAccount → setActive → release. Plus installFreshCredential
+ *  → mergeOauthAccount → setActive → approve gmail moves → release. Plus installFreshCredential
  *  (§4 steps 4-5 only) for other seats' login flows. */
 
 import type {
@@ -13,6 +13,7 @@ import type {
 import { withClaudeLocks } from "./locks.js";
 import { detectLiveSessions } from "./sessions.js";
 import { isPlaceholder, sameIdentity } from "../vault/identity.js";
+import { movesToApprove } from "./moves.js";
 
 export interface SwapOptions {
   env?: NodeJS.ProcessEnv;
@@ -151,6 +152,18 @@ export async function swap(
           }
         }
         throw e;
+      }
+
+      // step 7: sessions started under another vaulted personal gmail account,
+      // running or resumed later, go on under the target without Claude Code's
+      // "belongs to another account" dialog (SPEC §13). Never fails the swap.
+      if (active.approveAccountMoves) {
+        try {
+          const keys = movesToApprove(await vault.list(), target.oauthAccount);
+          if (keys.length > 0) await active.approveAccountMoves(keys);
+        } catch (e) {
+          warnings.push(`approving account moves into "${toName}" failed: ${errMsg(e)}; sessions from other accounts will ask`);
+        }
       }
 
       return {

@@ -10,7 +10,8 @@
  * until someone picks Exit / Copy to <account> and continue. Picking
  * "Continue, and don't ask again" there stores that one from>to move under
  * `approvedAccountMoves` in Claude Code's global config, and later moves of
- * that pair no longer ask. macsub only ever READS that key.
+ * that pair no longer ask. A swap between two vaulted personal gmail accounts
+ * writes that approval itself (src/swap/moves.ts); the watcher only reads it.
  *
  * Policies for a swap while sessions are live:
  *   approved (default): swap only if every other vaulted account's move to the
@@ -28,6 +29,9 @@ import type { AccountRecord, ActiveState, OauthAccount, Vault } from "./types.js
 import { autoBest, type AutoOptions, type AutoResult } from "./auto.js";
 import { pathsFor } from "./paths.js";
 import { readVaultConfig, updateVaultConfig } from "./vault/store.js";
+import { moveKey } from "./swap/moves.js";
+
+export { loginKey, moveKey } from "./swap/moves.js";
 
 export type LivePolicy = "approved" | "defer" | "always";
 export const LIVE_POLICIES: readonly LivePolicy[] = ["approved", "defer", "always"];
@@ -102,15 +106,6 @@ export async function scanLiveSessions(
 }
 
 // ------------------------------------------------------- approved account moves
-
-/** Claude Code's key for one login: `login:<accountUuid>:<organizationUuid>` */
-export function loginKey(a: Pick<OauthAccount, "accountUuid" | "organizationUuid">): string {
-  return `login:${a.accountUuid}:${a.organizationUuid ?? ""}`.toLowerCase();
-}
-
-export function moveKey(from: OauthAccount, to: OauthAccount): string {
-  return `${loginKey(from)}>${loginKey(to)}`;
-}
 
 /** The `approvedAccountMoves` keys set to true in Claude Code's global config
  *  (lowercased). Read only; a missing or unreadable file means none. */

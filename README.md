@@ -218,7 +218,15 @@ running session stops at its next request on "This session belongs to another
 account" and waits for you to pick Exit, Copy to the new account and continue, or
 Continue, and don't ask again. That last choice stores the move (from account >
 to account) under `approvedAccountMoves` in Claude Code's config, and that pair
-doesn't ask again. So a swap is safe when no other session is running, or when
+doesn't ask again. The same check runs when you resume a session later.
+
+Between personal gmail accounts (`gmail.com`, `googlemail.com`) macsub approves the
+move itself: a swap to one of them stores the move into it from every other vaulted
+gmail account, so sessions started under those accounts go on under the new one,
+running or resumed later, with no dialog (#20). Any other pair, a work account for
+example, still asks.
+
+So a swap is safe when no other session is running, or when
 every move it makes was approved that way. Both `best --auto` and the watcher
 below check this before swapping (`--live`); `on-limit` swaps regardless, since
 the session that hit the limit has stopped anyway. `--live approved` relies on

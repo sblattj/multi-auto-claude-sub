@@ -90,6 +90,9 @@ export interface ActiveState {
   readOauthAccount(): Promise<OauthAccount | null>;
   /** read-modify-write of ONLY the account-bound keys into the live config; never replaces other keys */
   mergeOauthAccount(acc: OauthAccount): Promise<void>;
+  /** read-modify-write: set `approvedAccountMoves[key] = true` for each key in
+   *  the live config, keeping every other key; optional for test fakes */
+  approveAccountMoves?(keys: string[]): Promise<void>;
 }
 
 export type LoginAgentStage =
