@@ -89,12 +89,27 @@ export async function storeAccountPassword(name: string, password: string, servi
   }
 }
 
+/** The secret from `security find-generic-password -g`'s stderr line:
+ *  `password: "<text>"`, or `password: 0x<HEX>  "<escaped>"` once it holds
+ *  non-ASCII bytes, quotes or backslashes. (`-w` prints bare hex for
+ *  non-ASCII only, which can't be told apart from a password like
+ *  "cafe1234".) */
+export function parseSecurityPasswordLine(stderr: string): string | undefined {
+  const line = stderr.split("\n").find((l) => l.startsWith("password: "));
+  if (line === undefined) return undefined;
+  const v = line.slice("password: ".length);
+  const hex = /^0x((?:[0-9A-Fa-f]{2})*)(?:\s|$)/.exec(v);
+  if (hex) return Buffer.from(hex[1]!, "hex").toString("utf8");
+  const plain = /^"(.*)"$/.exec(v);
+  return plain ? plain[1] : undefined;
+}
+
 /** The password `macsub login --store-password` saved for an account. */
 export async function readStoredPassword(name: string, service = PASSWORD_SERVICE): Promise<string | undefined> {
   if (process.platform !== "darwin") return undefined;
   try {
-    const { stdout } = await execFileP("security", ["find-generic-password", "-s", service, "-a", name, "-w"]);
-    return stdout.trim() || undefined;
+    const { stderr } = await execFileP("security", ["find-generic-password", "-s", service, "-a", name, "-g"]);
+    return parseSecurityPasswordLine(stderr)?.trim() || undefined;
   } catch {
     return undefined;
   }
