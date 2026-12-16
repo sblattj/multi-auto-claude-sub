@@ -24,7 +24,7 @@ test("runLoginAgent: no debug endpoint -> stage no-chrome, listener still closed
   assert.equal(isClosed(), true);
 });
 
-test("runLoginAgent: happy path — callback already captured (immediate listener)", async () => {
+test("runLoginAgent: happy path - callback already captured (immediate listener)", async () => {
   const { handle, resolve } = deferredCallback();
   const conn = new ScriptedAgentConn();
   resolve({ code: "CODE123", state: "ST9" });
@@ -82,7 +82,7 @@ test("runLoginAgent: Network.getCookies throwing never fails the login, tab stil
   assert.deepEqual(conn.focusToggles(), [true, false]);
 });
 
-test("runLoginAgent: full flow — email fill, disabled authorize polling, enabled click, callback", async () => {
+test("runLoginAgent: full flow - email fill, disabled authorize polling, enabled click, callback", async () => {
   const { handle, resolve, isClosed } = deferredCallback();
   const emailField = { kind: "email-field", x: 10, y: 20 };
   const script: ScriptedOpts = {

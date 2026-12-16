@@ -227,7 +227,7 @@ export async function ensureHealthy(
       return { level: "refreshed", credential: updated.credential };
     } catch (err) {
       if (err instanceof StaleSessionError) {
-        log.warn("saved web session is stale — marking and trying the browser agent");
+        log.warn("saved web session is stale - marking and trying the browser agent");
         // the browser login below saves from this record: keep the mark in it
         rec = { ...rec, webSession: { ...rec.webSession, stale: true } };
         await vault.save(rec);
@@ -308,7 +308,7 @@ async function browserLogin(
     } else if (result.stage === "timeout") {
       notify(`tip: allow more time with: macsub login ${accountName} --timeout 10m  (or set MACSUB_LOGIN_TIMEOUT)`);
     }
-    notify("automatic login failed — manual fallback:");
+    notify("automatic login failed - manual fallback:");
     notify(`  1. run: claude auth login  (log in as ${rec.oauthAccount.emailAddress})`);
     notify(`  2. run: macsub add ${accountName}   (re-captures the fresh login)`);
     const parts = [
@@ -359,10 +359,10 @@ async function browserLogin(
         await vault.save(updated);
         log.step("saved claude.ai web session from the browser login");
       } else {
-        log.warn("browser session cookie belongs to a different account — not saved");
+        log.warn("browser session cookie belongs to a different account - not saved");
       }
     } catch (err) {
-      log.warn(`could not verify the browser session cookie — not saved: ${describeError(err)}`);
+      log.warn(`could not verify the browser session cookie - not saved: ${describeError(err)}`);
     }
   }
   if (opts.install !== false && (await isActiveAccount(vault, accountName))) {

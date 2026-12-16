@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** macsub — multi-auto-claude-sub CLI. Node ≥22, zero runtime deps. */
+/** macsub - multi-auto-claude-sub CLI. Node ≥22, zero runtime deps. */
 import { parseArgs } from "node:util";
 import { createInterface } from "node:readline/promises";
 import { Writable } from "node:stream";
@@ -285,7 +285,7 @@ async function main(): Promise<number> {
       const name = positionals[0];
       if (!name) usage("macsub add <name>");
       const cred = await active.readCredential();
-      if (cred === null) usage("no Claude Code login found — run `claude auth login` first, then `macsub add <name>`");
+      if (cred === null) usage("no Claude Code login found - run `claude auth login` first, then `macsub add <name>`");
       const identity = await active.readOauthAccount();
       const { record: rec, replacedOtherAccount } = buildAddedRecord({
         name,
@@ -302,7 +302,7 @@ async function main(): Promise<number> {
       log.info(`vaulted "${name}" (${rec.oauthAccount.emailAddress})`);
       if (!rec.webSession) {
         log.info(`tip: save the claude.ai session cookie to enable headless re-login:\n` +
-          `    macsub rm ${name} && claude auth login (as this account) … or edit ~/.macsub/accounts/${name}.json —\n` +
+          `    macsub rm ${name} && claude auth login (as this account) … or edit ~/.macsub/accounts/${name}.json -\n` +
           `    see README "Web session capture"`);
       }
       return 0;
@@ -311,7 +311,7 @@ async function main(): Promise<number> {
     case "ls": {
       const recs = await vault.list();
       if (recs.length === 0) {
-        log.info("vault is empty — `macsub add <name>` after logging in with Claude Code");
+        log.info("vault is empty - `macsub add <name>` after logging in with Claude Code");
         return 0;
       }
       const activeName = await vault.activeAccount();
@@ -510,13 +510,13 @@ async function main(): Promise<number> {
       else if (pidWarnings.length > 1) {
         const pids = pidWarnings.flatMap((w) => [...w.matchAll(/\(pid (\d+)\)/g)].map((m) => m[1]!));
         log.warn(
-          `${pidWarnings.length} live Claude Code sessions may hold the outgoing account in memory (pids ${pids.join(", ")}) — they are never killed; restart them to pick up the swap`,
+          `${pidWarnings.length} live Claude Code sessions may hold the outgoing account in memory (pids ${pids.join(", ")}) - they are never killed; restart them to pick up the swap`,
         );
       }
       for (const w of otherWarnings) log.warn(w);
       if (result.outcome === "failed-unknown-account") usage(`unknown account "${name}"`);
       if (result.outcome.startsWith("failed")) {
-        log.err(`swap failed: ${result.outcome}${result.detail ? ` — ${result.detail}` : ""}`);
+        log.err(`swap failed: ${result.outcome}${result.detail ? ` - ${result.detail}` : ""}`);
         return 1;
       }
       log.info(`swapped ${result.from ?? "(none)"} → ${result.to}`);
@@ -552,7 +552,7 @@ async function main(): Promise<number> {
 
     case "refresh": {
       const name = rest[0] ?? (await vault.activeAccount());
-      if (!name) usage("no active account — `macsub refresh <name>`");
+      if (!name) usage("no active account - `macsub refresh <name>`");
       await requireAccount(vault, name);
       const result = await refreshAccount(vault, active, name, new OAuthClient());
       if (result.level === "fresh") log.info(result.detail ?? "tokens already valid");
@@ -560,7 +560,7 @@ async function main(): Promise<number> {
         log.info("refreshed");
         if ((await vault.activeAccount()) === name) log.info("installed into live state");
       } else {
-        log.err(`refresh failed (${result.level})${result.detail ? `: ${result.detail}` : ""} — try: macsub login ${name}`);
+        log.err(`refresh failed (${result.level})${result.detail ? `: ${result.detail}` : ""} - try: macsub login ${name}`);
         return 1;
       }
       return 0;
@@ -730,7 +730,7 @@ async function main(): Promise<number> {
       }
       const base = await discoverBase();
       if (base) log.info(`Chrome debug endpoint: ${base} (browser agent ready)`);
-      else log.warn("Chrome debug endpoint: none found — start Chrome with --remote-debugging-port for the login agent ($CDP_BASE overrides)");
+      else log.warn("Chrome debug endpoint: none found - start Chrome with --remote-debugging-port for the login agent ($CDP_BASE overrides)");
       const recs = await vault.list();
       if (recs.length > 0) {
         const activeName = await vault.activeAccount();

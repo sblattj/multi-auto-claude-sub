@@ -4,7 +4,7 @@ import { focusAndType, FillError } from "../src/cdp/fill.js";
 import { EMAIL_FIELD_EXPR } from "../src/cdp/classify.js";
 import { ScriptedConn } from "./helpers.js";
 
-test("focusAndType: happy path — focus, verify, insertText, value-verify + input/change events", async () => {
+test("focusAndType: happy path - focus, verify, insertText, value-verify + input/change events", async () => {
   const conn = new ScriptedConn({
     script: [{ ok: true }, { focused: true }, { ok: true }],
   });
@@ -65,7 +65,7 @@ test("focusAndType: post-insert value verification failure throws", async () => 
   );
   assert.ok(err instanceof FillError);
   assert.equal(err.gate, "verify-value");
-  // insertText DID run (both gates passed) — this failure is the value check
+  // insertText DID run (both gates passed) - this failure is the value check
   assert.equal(conn.sendsOf("Input.insertText").length, 1);
 });
 

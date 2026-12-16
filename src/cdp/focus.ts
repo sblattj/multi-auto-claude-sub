@@ -3,13 +3,13 @@
  * Ports the technique from sblattj/cdp-toolkit focus-emulation.ts: a background
  * tab believes it is focused via Emulation.setFocusEmulationEnabled, then
  * Input.dispatchMouseEvent produces a TRUSTED (isTrusted:true) click no content
- * script can synthesize — the pair that defeats Anthropic's hasFocus()-gated
+ * script can synthesize - the pair that defeats Anthropic's hasFocus()-gated
  * Authorize button without stealing OS window focus.
  */
 import { evalInPage, type CdpSender } from "./connection.js";
 import { PAGE_CLASSIFIER_EXPR, parseClassification, type PageClass, type PageKind } from "./classify.js";
 
-/** pollForActionable timeout — carries the last classification seen. */
+/** pollForActionable timeout - carries the last classification seen. */
 export class PollTimeoutError extends Error {
   constructor(
     message: string,
@@ -21,7 +21,7 @@ export class PollTimeoutError extends Error {
 }
 
 /**
- * Enable focus emulation, run fn, ALWAYS restore {enabled:false} in finally —
+ * Enable focus emulation, run fn, ALWAYS restore {enabled:false} in finally -
  * a thrown body never strands the page in a fake-focused state. The restore
  * failure is swallowed so it can't mask the original error.
  */

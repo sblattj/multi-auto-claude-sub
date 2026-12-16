@@ -9,7 +9,7 @@ test("callback: captures code+state over real loopback and serves success HTML",
   const res = await fetch(`http://127.0.0.1:${listener.port}/callback?code=CODE123&state=st-xyz`);
   assert.equal(res.status, 200);
   const html = await res.text();
-  assert.ok(html.includes("macsub: login captured — you can close this tab."));
+  assert.ok(html.includes("macsub: login captured - you can close this tab."));
 
   const cap = await listener.waitForCode(1000);
   assert.deepEqual(cap, { code: "CODE123", state: "st-xyz" });

@@ -36,7 +36,7 @@ test("sessions: missing dirs → no warnings, no throw", async () => {
   assert.deepEqual(warnings, []);
 });
 
-test("sessions: never kills — detection only (functional smoke: still alive)", async (t) => {
+test("sessions: never kills - detection only (functional smoke: still alive)", async (t) => {
   const base = await mkdtemp(join(tmpdir(), "macsub-sessions-"));
   t.after(() => rm(base, { recursive: true, force: true }));
   const sessionsDir = join(base, "sessions");

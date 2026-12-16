@@ -62,18 +62,18 @@ function runSecurityStdin(line: string): Promise<void> {
 
 /** Check the item and return the step that adds it, so a caller that deletes
  *  first (writeCredential) can refuse a bad item before touching anything.
- *  A secret too long for any `security -i` line goes on argv as before (the
- *  whole value, never a cut one); every other write keeps it off argv. */
+ *  The secret always goes on stdin. One too long for any `security -i` line
+ *  is refused here (#49): never cut, and never put on argv, where `ps` and
+ *  process accounting would show it. */
 export function prepareAddGenericPassword(item: GenericPasswordItem): () => Promise<void> {
   const line = addGenericPasswordLine(item);
-  if (line !== null) return () => runSecurityStdin(line);
-  return async () => {
-    try {
-      await execFileP("security", ["add-generic-password", "-U", "-s", item.service, "-a", item.account, "-w", item.secret]);
-    } catch (e) {
-      throw securityError((e as { code?: number | string }).code);
-    }
-  };
+  if (line === null) {
+    const bytes = Buffer.byteLength(item.secret, "utf8");
+    throw new Error(
+      `keychain secret is too long (${bytes} bytes) for one \`security -i\` line; refusing to put it on the command line`,
+    );
+  }
+  return () => runSecurityStdin(line);
 }
 
 export async function addGenericPassword(item: GenericPasswordItem): Promise<void> {

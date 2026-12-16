@@ -35,7 +35,7 @@ export async function detectLiveSessions(opts: SessionScanOptions = {}): Promise
       if (!Number.isInteger(pid) || pid <= 0) continue;
       if (isPidAlive(pid)) {
         warnings.push(
-          `live Claude Code session (pid ${pid}) may hold the outgoing account in memory; it is never killed — restart it to pick up the swap`,
+          `live Claude Code session (pid ${pid}) may hold the outgoing account in memory; it is never killed - restart it to pick up the swap`,
         );
       }
     }
@@ -50,7 +50,7 @@ export async function detectLiveSessions(opts: SessionScanOptions = {}): Promise
       const m = /^(\d+)\.lock$/.exec(f);
       const port = m ? Number(m[1]) : NaN;
       if (!Number.isInteger(port) || port <= 0) continue;
-      warnings.push(`Claude Code IDE lock present on port ${port} (${join(ideDir, f)}) — an IDE session may be active`);
+      warnings.push(`Claude Code IDE lock present on port ${port} (${join(ideDir, f)}) - an IDE session may be active`);
     }
   } catch (e) {
     if ((e as NodeJS.ErrnoException)?.code !== "ENOENT") {

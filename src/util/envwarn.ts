@@ -24,7 +24,7 @@ export function envOverrides(env: NodeJS.ProcessEnv = process.env): EnvOverrideV
 export function envOverrideWarnings(vars: readonly EnvOverrideVar[]): string[] {
   if (vars.length === 0) return [];
   return [
-    ...vars.map((v) => `env override: ${v} is set — claude may authenticate with it instead of the vault account`),
+    ...vars.map((v) => `env override: ${v} is set - claude may authenticate with it instead of the vault account`),
     "claude reads these before the keychain subscription login (ANTHROPIC_AUTH_TOKEN > ANTHROPIC_API_KEY > CLAUDE_CODE_OAUTH_TOKEN); unset them to bill the vault account",
   ];
 }

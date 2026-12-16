@@ -66,7 +66,7 @@ test("parseClassification: null kind value -> unknown kind (valid coords still k
   assert.deepEqual(parseClassification({ kind: null, x: 1, y: 2 }), { kind: "unknown", x: 1, y: 2 });
 });
 
-test("classifier expression sanity (structure only — live eval is the optional live test)", () => {
+test("classifier expression sanity (structure only - live eval is the optional live test)", () => {
   assert.equal(typeof PAGE_CLASSIFIER_EXPR, "string");
   assert.match(PAGE_CLASSIFIER_EXPR, /localhost/);
   assert.match(PAGE_CLASSIFIER_EXPR, /authorize-button/);

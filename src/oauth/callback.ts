@@ -35,7 +35,7 @@ const ERROR_HTML =
 
 const SUCCESS_HTML =
   '<!doctype html><html><head><meta charset="utf-8"><title>macsub</title></head>' +
-  "<body><p>macsub: login captured — you can close this tab.</p></body></html>";
+  "<body><p>macsub: login captured - you can close this tab.</p></body></html>";
 
 interface Deferred<T> {
   promise: Promise<T>;

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 const ROOT = join(import.meta.dirname, "..");
-const DASH = "—";
+const DASH = String.fromCharCode(0x2014);
 
 /** every tracked text file: the sources that build dist/, the docs npm ships
  *  (README, SPEC), package.json, the tests and the changelog */

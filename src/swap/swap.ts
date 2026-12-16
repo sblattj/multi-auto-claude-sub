@@ -54,7 +54,7 @@ export async function swap(
   // step 2: locks (§3 order); steps 3-6 inside; release in finally
   return withClaudeLocks(
     async () => {
-      // step 3: re-vault the outgoing account — the LIVE copy is the truth
+      // step 3: re-vault the outgoing account - the LIVE copy is the truth
       // (CC rotates both tokens in place). Skipped when no active account.
       let outgoingLive: CredentialBlob | null = null;
       let outgoingAcc: OauthAccount | null = null;
@@ -70,7 +70,7 @@ export async function swap(
           return unreadable(from, toName, warnings, `readOauthAccount: ${errMsg(e)}`);
         }
         if (outgoingLive === null) {
-          warnings.push(`no live credential for outgoing account "${from}" — vault copy left unchanged`);
+          warnings.push(`no live credential for outgoing account "${from}" - vault copy left unchanged`);
         }
         // The live login may not be the active record's account (a login made
         // outside macsub). Re-vault it only under the record it belongs to.
@@ -124,7 +124,7 @@ export async function swap(
           // the live login may be the target itself: install what was just vaulted
           if (revaultName === toName) target = updated;
         } else {
-          warnings.push(`active account "${from}" has no vault record — skipped re-vault`);
+          warnings.push(`active account "${from}" has no vault record - skipped re-vault`);
         }
       }
 

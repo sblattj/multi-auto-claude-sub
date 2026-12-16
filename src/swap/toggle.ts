@@ -17,8 +17,8 @@ export async function resolveToggle(vault: Vault, active: ActiveState): Promise<
   if (recs.length !== 2) {
     throw new Error(
       names.length === 0
-        ? "vault is empty — `macsub add <name>` first"
-        : `bare swap needs exactly two accounts (vaulted: ${names.join(", ")}) — name one: macsub swap <name>`,
+        ? "vault is empty - `macsub add <name>` first"
+        : `bare swap needs exactly two accounts (vaulted: ${names.join(", ")}) - name one: macsub swap <name>`,
     );
   }
   let from = await vault.activeAccount();

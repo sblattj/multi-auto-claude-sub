@@ -1,5 +1,5 @@
 /**
- * Page classification for the macsub login agent (SPEC §6 step 5) — PURE module,
+ * Page classification for the macsub login agent (SPEC §6 step 5) - PURE module,
  * zero CDP imports, unit-testable. PAGE_CLASSIFIER_EXPR is a single
  * self-contained expression string for Runtime.evaluate(returnByValue:true);
  * parseClassification defensively converts whatever comes back into a PageClass.
@@ -36,10 +36,10 @@ const KINDS: ReadonlySet<string> = new Set([
 const visibleField = (type: string): string =>
   `(Array.from(document.querySelectorAll("input[type='${type}']")).find(el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; }) || null)`;
 
-/** Locate the visible email field — same rule the classifier uses. */
+/** Locate the visible email field - same rule the classifier uses. */
 export const EMAIL_FIELD_EXPR = visibleField("email");
 
-/** Locate the visible password field — same rule the classifier uses. */
+/** Locate the visible password field - same rule the classifier uses. */
 export const PASSWORD_FIELD_EXPR = visibleField("password");
 
 /**

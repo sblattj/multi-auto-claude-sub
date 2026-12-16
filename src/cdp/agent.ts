@@ -2,7 +2,7 @@
  * The L3 browser auto-login agent (SPEC §6). Attach-only CDP: discovers the
  * debug endpoint, opens its OWN tab at the authorize URL, and drives Anthropic's
  * focus-gated OAuth page with focus emulation + trusted clicks (technique from
- * sblattj/cdp-toolkit focus-emulation.ts — see ../cdp/focus.ts). Every exit path
+ * sblattj/cdp-toolkit focus-emulation.ts - see ../cdp/focus.ts). Every exit path
  * closes the tab it created and disables emulation; never logs tokens.
  */
 import http from "node:http";
@@ -103,7 +103,7 @@ export function startLocalCallbackListener(authorizeUrl: string): CallbackHandle
     }
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
     res.end(
-      "<!doctype html><html><body><h1>macsub: login captured — you can close this tab</h1></body></html>",
+      "<!doctype html><html><body><h1>macsub: login captured - you can close this tab</h1></body></html>",
     );
     const code = u.searchParams.get("code") ?? "";
     const state = u.searchParams.get("state") ?? "";
@@ -285,7 +285,7 @@ async function driveLoop(
     }
     if (cb) {
       if (cfg.expectedState !== null && cb.state !== cfg.expectedState) {
-        return { success: false, stage: "error", detail: "callback state mismatch — login aborted without exchanging code" };
+        return { success: false, stage: "error", detail: "callback state mismatch - login aborted without exchanging code" };
       }
       return { success: true, stage: "authorized", callback: { code: cb.code, state: cb.state } };
     }
@@ -332,7 +332,7 @@ async function driveLoop(
           }
         } else if (!pwNotified) {
           pwNotified = true;
-          cfg.notify("macsub: password needed — type it in the browser window (login page is waiting)");
+          cfg.notify("macsub: password needed - type it in the browser window (login page is waiting)");
         }
         break;
       }
@@ -349,7 +349,7 @@ async function driveLoop(
             deadline = Math.max(deadline, Date.now() + cfg.otpTimeoutMs);
             const mins = Math.round((deadline - Date.now()) / 60_000);
             cfg.notify(
-              `macsub: one-time code required — check your email and enter it in the browser window` +
+              `macsub: one-time code required - check your email and enter it in the browser window` +
                 (mins >= 1 ? ` (waiting up to ${mins} min)` : "") +
                 (mail === null
                   ? "; set MACSUB_GMAIL_TOKEN_FILE to let macsub read the sign-in email itself"
@@ -362,7 +362,7 @@ async function driveLoop(
         if (!mailAnnounced) {
           mailAnnounced = true;
           deadline = Math.max(deadline, Date.now() + cfg.mailWaitMs + cfg.linkPageWaitMs + cfg.stallMs);
-          cfg.notify(`macsub: claude.ai emailed a sign-in link — reading it from ${mail.describe}`);
+          cfg.notify(`macsub: claude.ai emailed a sign-in link - reading it from ${mail.describe}`);
         }
         if (Date.now() - otpSeenAt >= cfg.mailWaitMs) {
           return {
@@ -440,7 +440,7 @@ async function readSessionKey(conn: CdpSender): Promise<string | undefined> {
 /**
  * Drive the OAuth login in a background tab. Returns {success:false, stage:'no-chrome'}
  * when no debug endpoint is found; always closes its own tab, disables focus
- * emulation, and stops the callback listener — including on error paths.
+ * emulation, and stops the callback listener - including on error paths.
  */
 export async function runLoginAgent(
   authorizeUrl: string,

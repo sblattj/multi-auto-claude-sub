@@ -1,5 +1,5 @@
 /** Text of `macsub --help` (its own module so tests can read it without running the CLI). */
-export const HELP = `macsub — switch between multiple Claude Code subscription accounts, with auto-login on swap
+export const HELP = `macsub - switch between multiple Claude Code subscription accounts, with auto-login on swap
 
 Usage:
   macsub add <name> [--session-key <sk-ant-…>]   vault the CURRENT Claude Code login under <name>

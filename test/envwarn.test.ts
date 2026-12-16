@@ -11,7 +11,7 @@ const execFileP = promisify(execFile);
 const ROOT = join(import.meta.dirname, "..");
 const CLI = join(ROOT, "src", "cli.ts");
 
-/** Minimal child env: a throwaway HOME and NONE of the override vars — the
+/** Minimal child env: a throwaway HOME and NONE of the override vars - the
  *  developer shell exporting them must never leak into the control cases. */
 function childEnv(home: string, extra: Record<string, string>): NodeJS.ProcessEnv {
   const base: Record<string, string> = { HOME: home, PATH: process.env.PATH ?? "" };
@@ -74,7 +74,7 @@ test("current: warns when override vars are in the env", async (t) => {
     ANTHROPIC_API_KEY: "sk-ant-dummy",
     CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-dummy",
   });
-  assert.match(stdout, /env override: ANTHROPIC_API_KEY is set — claude may authenticate with it instead of the vault account/);
+  assert.match(stdout, /env override: ANTHROPIC_API_KEY is set - claude may authenticate with it instead of the vault account/);
   assert.match(stdout, /env override: CLAUDE_CODE_OAUTH_TOKEN is set/);
   assert.match(stdout, /claude reads these before the keychain/);
   // env overrides warn but do not change current's own outcome (empty vault → 1)

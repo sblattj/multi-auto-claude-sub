@@ -230,7 +230,7 @@ function isEnoent(e: unknown): boolean {
   return (e as NodeJS.ErrnoException)?.code === "ENOENT";
 }
 
-/** Exit code only — stderr/stdout may embed secrets and must never surface. */
+/** Exit code only - stderr/stdout may embed secrets and must never surface. */
 function errSummary(e: unknown): string {
   const err = e as { code?: number | string };
   return err?.code !== undefined ? `exit ${err.code}` : "unknown error";

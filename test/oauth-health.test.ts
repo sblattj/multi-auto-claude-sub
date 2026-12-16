@@ -115,7 +115,7 @@ test("health: refreshWithCas happy path saves with lastRefreshedAt", async () =>
   assert.equal(saved.oauthAccount.emailAddress, "user@example.com");
 });
 
-test("health: fresh credentials short-circuit — no refresh token burned", async () => {
+test("health: fresh credentials short-circuit - no refresh token burned", async () => {
   const freshRec = record();
   freshRec.credential = cred({ expiresAt: NOW + 120_000 });
   const vault = new FakeVault([freshRec]);
@@ -127,7 +127,7 @@ test("health: fresh credentials short-circuit — no refresh token burned", asyn
   assert.equal(vault.saveCalls.length, 0);
 });
 
-test("health: CAS conflict — vault rotated underneath, no save", async () => {
+test("health: CAS conflict - vault rotated underneath, no save", async () => {
   const vault = new FakeVault([record()]);
   const rotated = record();
   rotated.credential = cred({ refreshToken: "sk-ant-rtok-rotated" });

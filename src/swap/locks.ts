@@ -154,7 +154,7 @@ export interface ClaudeLocksOptions {
   waitMs?: number;
 }
 
-/** SPEC §3 locks 1+2 — <configHome>/.oauth_refresh.lock then ~/.claude.lock —
+/** SPEC §3 locks 1+2 - <configHome>/.oauth_refresh.lock then ~/.claude.lock -
  *  both stale 60s / touched every 5s. Runs fn, releases in reverse. Lock 3
  *  (.claude.json.lock) is separate: withConfigLock, around config writes. */
 export async function withClaudeLocks<T>(fn: () => Promise<T>, opts: ClaudeLocksOptions = {}): Promise<T> {
@@ -179,7 +179,7 @@ export interface ConfigLockOptions {
   waitMs?: number;
 }
 
-/** SPEC §3 lock 3 — <dir-of-.claude.json>/.claude.json.lock, stale after 10s —
+/** SPEC §3 lock 3 - <dir-of-.claude.json>/.claude.json.lock, stale after 10s -
  *  held only around config-file writes. */
 export async function withConfigLock<T>(fn: () => Promise<T>, opts: ConfigLockOptions = {}): Promise<T> {
   const claudeJson = opts.claudeJsonPath ?? pathsFor(opts.env ?? process.env).claudeJson;

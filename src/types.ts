@@ -4,9 +4,9 @@
 export interface ClaudeAiOauth {
   accessToken: string;
   refreshToken: string;
-  /** epoch ms — access token expiry */
+  /** epoch ms - access token expiry */
   expiresAt: number;
-  /** epoch ms — refresh token expiry; past this, only re-login works */
+  /** epoch ms - refresh token expiry; past this, only re-login works */
   refreshTokenExpiresAt: number;
   scopes?: string[];
   [k: string]: unknown;

@@ -12,7 +12,7 @@
 
 const DEFAULT_TIMEOUT_MS = 15_000;
 
-/** Probe order from SPEC §6 — never assume 9222 silently. */
+/** Probe order from SPEC §6 - never assume 9222 silently. */
 const PROBE_PORTS = [9222, 9223, 9224] as const;
 
 export class CdpError extends Error {
@@ -26,7 +26,7 @@ export class CdpError extends Error {
   }
 }
 
-/** Anything that can send CDP commands — CdpConnection or a test stub. */
+/** Anything that can send CDP commands - CdpConnection or a test stub. */
 export interface CdpSender {
   send<T = Record<string, unknown>>(method: string, params?: Record<string, unknown>): Promise<T>;
 }

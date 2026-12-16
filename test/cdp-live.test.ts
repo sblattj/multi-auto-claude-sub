@@ -1,5 +1,5 @@
 /**
- * OPTIONAL live test — exercises PAGE_CLASSIFIER_EXPR / focus emulation / trusted
+ * OPTIONAL live test - exercises PAGE_CLASSIFIER_EXPR / focus emulation / trusted
  * click / focusAndType against a real Chrome on the local debug port, using a
  * data: URL fixture (loopback only, no external network). Skipped unless
  * MACSUB_CDP_LIVE=1; auto-skips when no debug endpoint is discoverable.
@@ -53,7 +53,7 @@ test(
 
         await focusAndType(conn, EMAIL_FIELD_EXPR, "macsub-live@example.com");
 
-        // button enables after 300ms — pollForActionable must wait it out
+        // button enables after 300ms - pollForActionable must wait it out
         const hit = await pollForActionable(conn, {
           timeoutMs: 5000,
           pollMs: 50,
@@ -152,7 +152,7 @@ test(
 );
 
 test(
-  "live: a side tab and back — useTab routes page commands to the first tab after the second closes",
+  "live: a side tab and back - useTab routes page commands to the first tab after the second closes",
   { skip: LIVE ? false : "set MACSUB_CDP_LIVE=1 to run" },
   async () => {
     const base = await discoverBase();

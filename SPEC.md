@@ -1,7 +1,7 @@
-# multi-auto-claude-sub (`macsub`) — SPEC v0.1
+# multi-auto-claude-sub (`macsub`) - SPEC v0.1
 
 Switch between multiple Claude Code **subscription accounts**, with **auto-login on
-swap**: when a vaulted account's tokens are dead, macsub re-logs-in automatically —
+swap**: when a vaulted account's tokens are dead, macsub re-logs-in automatically -
 first headlessly via a saved web session, then by driving the browser in the
 background using CDP focus emulation (technique from
 [sblattj/cdp-toolkit](https://github.com/sblattj/cdp-toolkit)).
@@ -20,7 +20,7 @@ Claude Code's own state, which we snapshot/restore:
 
 - `CLAUDE_CONFIG_DIR` env overrides the config home for BOTH the credentials file
   and `.claude.json`. `~/.claude/.claude.json` is a legacy alternate config path
-  (valid if it contains `.oauthAccount`) — check it after the primary.
+  (valid if it contains `.oauthAccount`) - check it after the primary.
 - `~/.claude.json` holds ~100 unrelated keys (`theme`, `projects`, `mcpServers`, …):
   we merge ONLY the `oauthAccount` key, never wholesale-replace the file.
 
@@ -43,14 +43,14 @@ Opt-in login password (macOS) stored as Keychain generic password, service
 `macsub-password`, acct attr = account name, never in vault files. `rename` does
 not move it: store it again under the new name (`login <new> --store-password`).
 
-## 3. Locking protocol (Claude Code's own locks — order matters)
+## 3. Locking protocol (Claude Code's own locks - order matters)
 
 Claude Code refreshes tokens under `proper-lockfile`-compatible **directory locks**.
 A swap that lands inside CC's refresh window gets clobbered. Acquire, in order:
 
-1. `<configHome>/.oauth_refresh.lock` — dir lock, stale after 60s, touch every 5s while held
-2. `~/.claude.lock` — legacy, same stale/touch parameters
-3. `~/.claude.json.lock` — held only around config-file writes, stale after 10s
+1. `<configHome>/.oauth_refresh.lock` - dir lock, stale after 60s, touch every 5s while held
+2. `~/.claude.lock` - legacy, same stale/touch parameters
+3. `~/.claude.json.lock` - held only around config-file writes, stale after 10s
 
 Release in reverse order. Implementation must be mkdir-based (a competing CC
 process creates the same directory) with a stale lock broken when older than the
@@ -64,9 +64,9 @@ removed.
    (pid alive?) and `~/.claude/ide/<port>.lock`; collect warnings.
 2. Acquire locks (§3 order).
 3. **Re-vault the outgoing account**: read live credential + `oauthAccount` and
-   save into the outgoing account's record — CC rotates BOTH tokens in place, so
+   save into the outgoing account's record - CC rotates BOTH tokens in place, so
    the vault copy is stale the moment CC refreshed; the live copy is the truth.
-   (If active account is null — e.g. first use — skip.)
+   (If active account is null - e.g. first use - skip.)
    First check the live `oauthAccount` belongs to the active record (same email,
    case-insensitive, and same organization uuid when both have one). A login made
    outside macsub may not: then save it under the one vaulted record it matches
@@ -84,7 +84,7 @@ removed.
      add it through `security -i` with the command on stdin, not argv
      (`add-generic-password -U -s "Claude Code-credentials" -a <user> -X <hex json>`,
      or a quoted `-w` when the hex line would not fit the 4096-byte `-i` line
-     buffer). Only a blob too long for one line still goes on argv. Reads decode
+     buffer). A blob too long for one line is refused, never put on argv (#49). Reads decode
      the bare hex `-w` prints for non-ASCII data. The stored login password uses
      the same stdin path.
      Keychain push failure = swap FAILS (`failed-keychain-push`), restore outgoing credential.
@@ -142,10 +142,10 @@ Per account, in order, stop at first success:
 - **L4 manual**: notify + print: run `claude auth login` as that account, then
   `macsub add <name>` to re-capture.
 
-## 6. Browser auto-login agent (L3) — CDP
+## 6. Browser auto-login agent (L3) - CDP
 
 Attach-only (never launches Chrome). Base URL: `$CDP_BASE` if set, else probe
-`http://127.0.0.1:{9222,9223,9224}` via `GET /json/version` — never assume
+`http://127.0.0.1:{9222,9223,9224}` via `GET /json/version` - never assume
 9222 silently; report which port. All Chrome-only.
 
 1. Bind localhost callback listener on `127.0.0.1:<ephemeral>` FIRST; authorize URL
@@ -157,7 +157,7 @@ Attach-only (never launches Chrome). Base URL: `$CDP_BASE` if set, else probe
    login. The listener has no timeout of its own; the agent owns the deadline so
    its "last page state" detail is what gets reported.
 2. Open OWN background tab: on the browser WebSocket, `Target.setDiscoverTargets`,
-   then `Target.createTarget {url:<authorize-url>, background:true}` — never drive a
+   then `Target.createTarget {url:<authorize-url>, background:true}` - never drive a
    tab we didn't create. Wait for that target's first `Target.targetInfoChanged`
    (listener registered before the create; capped at 2s) BEFORE attaching: Vivaldi
    wedges a tab attached in its first milliseconds (it never answers a page command
@@ -168,7 +168,7 @@ Attach-only (never launches Chrome). Base URL: `$CDP_BASE` if set, else probe
    `{id, method, params, sessionId?}` over WS, resolve by id. Needed methods:
    `Emulation.setFocusEmulationEnabled`, `Runtime.evaluate`
    (`returnByValue:true`), `Input.insertText`, `Input.dispatchMouseEvent`.
-4. `Emulation.setFocusEmulationEnabled {enabled:true}` immediately — Anthropic's
+4. `Emulation.setFocusEmulationEnabled {enabled:true}` immediately - Anthropic's
    authorize page gates its Authorize button on `document.hasFocus()`/
    visibility; emulation makes a background tab report focused WITHOUT stealing
    OS focus. Always disable in `finally`.
@@ -228,7 +228,7 @@ Attach-only (never launches Chrome). Base URL: `$CDP_BASE` if set, else probe
      Without a reader the agent waits for a human as before and says how to
      enable one.
 6. Callback handler: on `GET /callback?code=&state=` verify `state`, respond 200
-   with a tiny "macsub: login captured — you can close this tab" page, close tab,
+   with a tiny "macsub: login captured - you can close this tab" page, close tab,
    disable emulation. An OAuth error redirect (`?error=...&state=<ours>`) ends the
    wait with that error; macsub reports it instead of the `--timeout` tip.
    Exchange code (§5 L1 endpoint,
@@ -238,7 +238,7 @@ Attach-only (never launches Chrome). Base URL: `$CDP_BASE` if set, else probe
    then install under locks.
 
 Fill safety (burned recipes from cdp-toolkit): `Input.insertText` delivers to
-whatever is focused — prove focus landed before inserting; verify field value
+whatever is focused - prove focus landed before inserting; verify field value
 after; React inputs may need a `change` event dispatched via evaluate.
 
 ## 7. CLI surface
@@ -279,13 +279,13 @@ work; `MACSUB_SYSTEM_CA=0` opts out. Network errors keep undici's cause code
 
 ## 9. README / SEO requirements (when published)
 
-- H1: `multi-auto-claude-sub (macsub) — Claude Code account switcher with auto-login`
+- H1: `multi-auto-claude-sub (macsub) - Claude Code account switcher with auto-login`
 - Exact-match strings on first screen: "claude code account switcher",
   "switch claude accounts", "multiple Claude accounts", "swap Claude subscription accounts".
 - Copy-paste block: install (npm i -g multi-auto-claude-sub) + first `add`/`swap`.
-- Section "Is using multiple Claude accounts allowed?" — ToS discussion (real search
+- Section "Is using multiple Claude accounts allowed?" - ToS discussion (real search
   demand: "claude multiple accounts tos/ban").
-- Comparison table: claude-swap / cc-switch / caam / macsub — our row: auto-login on swap.
+- Comparison table: claude-swap / cc-switch / caam / macsub - our row: auto-login on swap.
 - Attribution: focus-emulation technique from sblattj/cdp-toolkit; lock protocol
   reverse-engineered by the claude-swap project.
 

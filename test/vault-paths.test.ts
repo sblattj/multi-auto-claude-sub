@@ -38,7 +38,7 @@ test("paths: CLAUDE_CONFIG_DIR applies to BOTH credentials file and .claude.json
   const home = await mkdtemp(join(tmpdir(), "macsub-paths-"));
   t.after(() => rm(home, { recursive: true, force: true }));
   const cfg = join(home, "cc-config");
-  // legacy file exists WITH oauthAccount — must be ignored when override is set
+  // legacy file exists WITH oauthAccount - must be ignored when override is set
   await mkdir(join(home, ".claude"), { recursive: true });
   await writeFile(
     join(home, ".claude", ".claude.json"),
@@ -75,7 +75,7 @@ test("paths: legacy ~/.claude/.claude.json used when primary absent and it has o
   assert.equal(p.claudeJson, join(home, ".claude", ".claude.json"));
 });
 
-test("paths: legacy WITHOUT oauthAccount key is not valid — primary stays", async (t) => {
+test("paths: legacy WITHOUT oauthAccount key is not valid - primary stays", async (t) => {
   const home = await mkdtemp(join(tmpdir(), "macsub-paths-"));
   t.after(() => rm(home, { recursive: true, force: true }));
   await mkdir(join(home, ".claude"), { recursive: true });

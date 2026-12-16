@@ -224,7 +224,7 @@ Docs
   different account than `<name>` are not saved or installed (stage
   `needs-manual-login`, with a `--force-browser` hint).
 
-## 0.1.15 — 2026-11-28
+## 0.1.15 - 2026-11-28
 
 - `macsub login` finishes claude.ai's emailed sign-in step unattended. After
   the email submit claude.ai mails a sign-in link (no code) and shows "To
@@ -253,7 +253,7 @@ Docs
   to render after "check your email" instead of telling you to enter the code
   by hand (and then never saying it reads the mail itself).
 
-## 0.1.14 — 2026-11-28
+## 0.1.14 - 2026-11-28
 
 - Fix `macsub login` sitting on claude.ai's email step until it timed out. The
   email went in, but the agent never clicked Continue: the submit button holds
@@ -265,7 +265,7 @@ Docs
   `stuck` and the reason the submit missed (for example "no submit button
   found"), instead of waiting out the whole timeout (12 minutes in one run).
 
-## 0.1.13 — 2026-11-28
+## 0.1.13 - 2026-11-28
 
 - Fix `macsub login` hanging in Vivaldi at `Emulation.setFocusEmulationEnabled`.
   Vivaldi wedges a tab that anything attaches to in its first milliseconds, and
@@ -282,20 +282,20 @@ Docs
   now commits it in-page with `execCommand('insertText')`.
 - `macsub --version` (also `-v`, `version`) prints the installed version.
 
-## 0.1.12 — 2026-10-23
+## 0.1.12 - 2026-10-23
 
 - A successful browser login now saves the claude.ai session cookie
   automatically (after checking it belongs to the account's email), so the next
   re-login can use the headless web-session path. `macsub add --session-key`
   still works.
 
-## 0.1.11 — 2026-10-14
+## 0.1.11 - 2026-10-14
 
 - Releases now publish to npm from GitHub Actions over npm trusted publishing
   (OIDC), with a provenance attestation. No code changes; this version exists
   to prove the new publish path.
 
-## 0.1.10 — 2026-10-08
+## 0.1.10 - 2026-10-08
 
 - `macsub login <name> --timeout <duration>` sets how long the browser agent
   waits (default 3m). `MACSUB_LOGIN_TIMEOUT` sets it for every browser login,
@@ -306,7 +306,7 @@ Docs
   3-minute deadline.
 - A login that times out now suggests `--timeout`.
 
-## 0.1.9 — 2026-10-08
+## 0.1.9 - 2026-10-08
 
 - Fix browser auto-login stalling on a blank tab. The login agent opened its
   tab with `/json/new?url=<encoded>`, but Chrome reads the whole query string
@@ -314,7 +314,7 @@ Docs
   after 180s with `last page state: unknown at blank`. The tab now opens at
   the authorize URL. A live CDP regression test covers it.
 
-## 0.1.8 — 2026-09-29
+## 0.1.8 - 2026-09-29
 
 - Warn about environment credential overrides in `current` and `doctor`.
   Claude Code authenticates with env vars (`ANTHROPIC_AUTH_TOKEN` >

@@ -1,6 +1,6 @@
-# multi-auto-claude-sub (`macsub`) — Claude Code account switcher with auto-login
+# multi-auto-claude-sub (`macsub`) - Claude Code account switcher with auto-login
 
-**Switch between multiple Claude Code subscription accounts** — and when a saved
+**Switch between multiple Claude Code subscription accounts** - and when a saved
 account's tokens have expired, `macsub` **logs back in for you**: first headlessly
 from a saved claude.ai web session, then by driving your browser in a background
 tab using CDP focus emulation (no window stealing, no manual clicking).
@@ -19,8 +19,8 @@ macsub best                # swap to the usable account whose week resets soones
 macsub watch start         # keep moving to the best account in the background
 ```
 
-`macsub` is for people juggling **multiple Claude accounts** — a personal Pro and a
-work Max, a team plan and a solo plan — and want a **claude code account switcher**
+`macsub` is for people juggling **multiple Claude accounts** - a personal Pro and a
+work Max, a team plan and a solo plan - and want a **claude code account switcher**
 that does the whole job: vault, **swap Claude subscription accounts** without
 re-login, refresh tokens, and re-login automatically when refresh dies.
 
@@ -43,7 +43,7 @@ swap + automatic re-login when tokens die.
   credential blob (macOS Keychain / `~/.claude/.credentials.json`) and identity
   (`oauthAccount` in `~/.claude.json`).
 - **Swap**: takes Claude Code's own file locks, re-vaults the outgoing account
-  (Claude Code rotates tokens in place — the live copy is the truth), installs the
+  (Claude Code rotates tokens in place - the live copy is the truth), installs the
   target's credentials + identity, never touches your other settings. If you
   logged Claude Code in to another account outside macsub, the swap saves that
   login under the vaulted account it belongs to, or stops and asks you to
@@ -73,10 +73,10 @@ swap + automatic re-login when tokens die.
 Short answer: running **multiple accounts** is against Anthropic's consumer ToS in
 some situations (shared/duplicate accounts); separate accounts for separate
 payers (you + your employer) is the normal case people switch for. This tool
-switches between accounts *you already legitimately hold* — it does not bypass
+switches between accounts *you already legitimately hold* - it does not bypass
 rate limits, share one subscription, or pool accounts. See Anthropic's Usage
 Policy for your situation. (`macsub` deliberately does **not** rotate accounts
-mid-session to dodge limits — one active account at a time, like a human
+mid-session to dodge limits - one active account at a time, like a human
 switching.)
 
 ## Commands
@@ -515,7 +515,7 @@ OS certificate store (macOS Keychain, Windows store) to Node's roots at startup;
 
 ## Browser agent setup
 
-The login agent attaches to Chrome's DevTools endpoint — it never launches a
+The login agent attaches to Chrome's DevTools endpoint - it never launches a
 browser itself:
 
 ```sh
@@ -558,8 +558,8 @@ stored password, and only the browser agent in its ladder types it. Swaps, `best
 ## Security
 
 - vault files 0600, keychain where available; tokens are redacted from all output
-- passwords and credential JSON go to `security` on stdin, not argv (except a
-  credential too long for one `security -i` line)
+- passwords and credential JSON go to `security` on stdin, never argv (one too
+  long for a `security -i` line is refused, not passed on the command line)
 - Claude Code's own lock protocol respected on every write (no clobbered refreshes)
 - the browser agent drives only its own tab, cleans up on every exit path
 
