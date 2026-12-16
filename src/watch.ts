@@ -343,7 +343,16 @@ export interface WatchStatus {
   minDwellMs: number;
   lastSwapAt?: number;
   log: string;
+  /** MACSUB_WATCH=off in this shell, or in the installed agent's environment */
   envOff: boolean;
+  /** the installed agent was started with MACSUB_WATCH=off, so every run skips */
+  agentEnvOff: boolean;
+}
+
+/** MACSUB_WATCH as baked into a plist written by renderPlist (null: not set). */
+export function plistMacsubWatch(plist: string): string | null {
+  const m = /<key>MACSUB_WATCH<\/key>\s*<string>([^<]*)<\/string>/.exec(plist);
+  return m ? m[1]!.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&") : null;
 }
 
 function domain(uid: number | undefined): string {
@@ -410,8 +419,9 @@ export async function watchStatus(o: { env?: NodeJS.ProcessEnv; launchctl?: Laun
   const cfg = await readWatchConfig(env);
   const path = plistPath(env);
   let installed = true;
+  let agentEnvOff = false;
   try {
-    await readFile(path);
+    agentEnvOff = (plistMacsubWatch(await readFile(path, "utf8")) ?? "").toLowerCase() === "off";
   } catch {
     installed = false;
   }
@@ -427,7 +437,8 @@ export async function watchStatus(o: { env?: NodeJS.ProcessEnv; launchctl?: Laun
     minDwellMs: cfg.minDwellMs ?? DEFAULT_MIN_DWELL_MS,
     ...(cfg.lastSwapAt !== undefined ? { lastSwapAt: cfg.lastSwapAt } : {}),
     log: join(pathsFor(env).macsubHome, "auto.log"),
-    envOff: (env.MACSUB_WATCH ?? "").toLowerCase() === "off",
+    envOff: (env.MACSUB_WATCH ?? "").toLowerCase() === "off" || agentEnvOff,
+    agentEnvOff,
   };
 }
 
