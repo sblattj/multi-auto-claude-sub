@@ -88,3 +88,14 @@ export async function storeAccountPassword(name: string, password: string, servi
     throw new Error(`storing the password in the Keychain failed (${e instanceof Error ? e.message : String(e)})`);
   }
 }
+
+/** The password `macsub login --store-password` saved for an account. */
+export async function readStoredPassword(name: string, service = PASSWORD_SERVICE): Promise<string | undefined> {
+  if (process.platform !== "darwin") return undefined;
+  try {
+    const { stdout } = await execFileP("security", ["find-generic-password", "-s", service, "-a", name, "-w"]);
+    return stdout.trim() || undefined;
+  } catch {
+    return undefined;
+  }
+}

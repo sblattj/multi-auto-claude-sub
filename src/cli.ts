@@ -35,7 +35,7 @@ import type { LivePolicy as LivePolicyName } from "./watch.js";
 import { HELP } from "./help.js";
 import { swapExitCode } from "./cli-rules.js";
 import { recordSwapAround } from "./swap/record-swap.js";
-import { storeAccountPassword } from "./vault/keychain.js";
+import { readStoredPassword, storeAccountPassword } from "./vault/keychain.js";
 
 function fmtMinutes(ms: number): string {
   return ms % 3_600_000 === 0 ? `${ms / 3_600_000}h` : `${Math.round(ms / 60_000)}m`;
@@ -223,16 +223,6 @@ async function notify(title: string, body: string): Promise<void> {
     }
   }
   process.stderr.write(`${title}: ${body}\n`);
-}
-
-async function readStoredPassword(name: string): Promise<string | undefined> {
-  if (process.platform !== "darwin") return undefined;
-  try {
-    const { stdout } = await execFileP("security", ["find-generic-password", "-s", "macsub-password", "-a", name, "-w"]);
-    return stdout.trim() || undefined;
-  } catch {
-    return undefined;
-  }
 }
 
 async function promptPassword(name: string): Promise<string | undefined> {
