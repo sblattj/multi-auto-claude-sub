@@ -609,7 +609,7 @@ async function main(): Promise<number> {
       const [from, to] = rest;
       if (!from || !to) usage("macsub rename <old> <new>");
       const { renameAccount } = await import("./vault/rename.js");
-      await renameAccount(vault, from, to);
+      await renameAccount(vault, from, to, { usageCacheFile: pathsFor().usageCacheFile });
       log.info(`renamed ${from} → ${to}`);
       return 0;
     }
