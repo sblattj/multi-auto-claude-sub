@@ -343,17 +343,38 @@ export interface WatchStatus {
   minDwellMs: number;
   lastSwapAt?: number;
   log: string;
+  /** MACSUB_WATCH=off in this shell, or in the installed agent's environment */
   envOff: boolean;
+  /** the installed agent was started with MACSUB_WATCH=off, so every run skips */
+  agentEnvOff: boolean;
+}
+
+/** MACSUB_WATCH as baked into a plist written by renderPlist (null: not set). */
+export function plistMacsubWatch(plist: string): string | null {
+  const m = /<key>MACSUB_WATCH<\/key>\s*<string>([^<]*)<\/string>/.exec(plist);
+  return m ? m[1]!.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&") : null;
 }
 
 function domain(uid: number | undefined): string {
   return `gui/${uid ?? process.getuid?.() ?? 501}`;
 }
 
+/** The interval `watch start` installs: the flag, else what an earlier
+ *  `watch start` saved, else the default; never under the minimum. `--dry-run`
+ *  uses this too, so the preview matches the install. */
+export async function effectiveWatchEveryMs(everyMs: number | undefined, env: NodeJS.ProcessEnv = process.env): Promise<number> {
+  return Math.max(MIN_WATCH_EVERY_MS, everyMs ?? (await readWatchConfig(env)).everyMs ?? DEFAULT_WATCH_EVERY_MS);
+}
+
 export async function watchStart(o: InstallOptions): Promise<{ plist: string; cfg: WatchConfig }> {
   const env = o.env ?? process.env;
+  const home = pathsFor(env).macsubHome;
   // flags not given keep what an earlier `watch start` set
-  const everyMs = Math.max(MIN_WATCH_EVERY_MS, o.everyMs ?? (await readWatchConfig(env)).everyMs ?? DEFAULT_WATCH_EVERY_MS);
+  const everyMs = await effectiveWatchEveryMs(o.everyMs, env);
+  const path = plistPath(env);
+  // what to put back if launchd refuses the agent
+  const prevWatch = (await readVaultConfig(home)).watch;
+  const prevPlist = await readFile(path, "utf8").catch(() => null);
   const cfg = await updateWatchConfig(
     {
       enabled: true,
@@ -363,14 +384,21 @@ export async function watchStart(o: InstallOptions): Promise<{ plist: string; cf
     },
     env,
   );
-  const path = plistPath(env);
   await mkdir(launchAgentsDir(env), { recursive: true });
-  await mkdir(pathsFor(env).macsubHome, { recursive: true });
+  await mkdir(home, { recursive: true });
   await writeFile(path, renderPlist({ program: [...o.program, "watch", "run"], everyMs, env }), { mode: 0o644 });
   const lc = o.launchctl ?? realLaunchctl;
   await lc(["bootout", `${domain(o.uid)}/${WATCH_LABEL}`]); // not loaded yet is fine
   const r = await lc(["bootstrap", domain(o.uid), path]);
-  if (r.code !== 0) throw new Error(`launchctl bootstrap failed (${r.code}): ${r.stderr.trim()}`);
+  if (r.code !== 0) {
+    // undo: launchd would otherwise load the new plist at the next login
+    if (prevPlist === null) await rm(path, { force: true }).catch(() => {});
+    else await writeFile(path, prevPlist, { mode: 0o644 }).catch(() => {});
+    await updateVaultConfig({ watch: prevWatch }, home).catch(() => {});
+    // the bootout above unloaded the earlier agent: load it again (best effort)
+    if (prevPlist !== null) await lc(["bootstrap", domain(o.uid), path]).catch(() => {});
+    throw new Error(`launchctl bootstrap failed (${r.code}): ${r.stderr.trim()}`);
+  }
   return { plist: path, cfg };
 }
 
@@ -393,8 +421,9 @@ export async function watchStatus(o: { env?: NodeJS.ProcessEnv; launchctl?: Laun
   const cfg = await readWatchConfig(env);
   const path = plistPath(env);
   let installed = true;
+  let agentEnvOff = false;
   try {
-    await readFile(path);
+    agentEnvOff = (plistMacsubWatch(await readFile(path, "utf8")) ?? "").toLowerCase() === "off";
   } catch {
     installed = false;
   }
@@ -410,15 +439,24 @@ export async function watchStatus(o: { env?: NodeJS.ProcessEnv; launchctl?: Laun
     minDwellMs: cfg.minDwellMs ?? DEFAULT_MIN_DWELL_MS,
     ...(cfg.lastSwapAt !== undefined ? { lastSwapAt: cfg.lastSwapAt } : {}),
     log: join(pathsFor(env).macsubHome, "auto.log"),
-    envOff: (env.MACSUB_WATCH ?? "").toLowerCase() === "off",
+    envOff: (env.MACSUB_WATCH ?? "").toLowerCase() === "off" || agentEnvOff,
+    agentEnvOff,
   };
 }
 
-/** Last `n` lines of auto.log written by the watcher. */
+/** `watch status --lines`: a non-negative integer, default 10. Throws otherwise. */
+export function parseWatchLines(s: string | undefined): number {
+  if (s === undefined) return 10;
+  if (!/^\d+$/.test(s)) throw new Error(`--lines must be a non-negative integer, got ${JSON.stringify(s)}`);
+  return Number(s);
+}
+
+/** Last `n` lines of auto.log written by the watcher (trigger field "watch"). */
 export async function watchLogTail(env: NodeJS.ProcessEnv, n: number): Promise<string[]> {
+  if (!(n > 0)) return [];
   try {
     const text = await readFile(join(pathsFor(env).macsubHome, "auto.log"), "utf8");
-    return text.split("\n").filter((l) => / watch /.test(l)).slice(-n);
+    return text.split("\n").filter((l) => l.split(" ")[1] === "watch").slice(-n);
   } catch {
     return [];
   }

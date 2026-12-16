@@ -706,7 +706,7 @@ async function main(): Promise<number> {
           const minDwellMs = values["min-dwell"] !== undefined ? parseDuration(values["min-dwell"]) : undefined;
           if (values["dry-run"]) {
             const env = process.env;
-            console.log(w.renderPlist({ program: [...program, "watch", "run"], everyMs: Math.max(w.MIN_WATCH_EVERY_MS, everyMs ?? w.DEFAULT_WATCH_EVERY_MS), env }));
+            console.log(w.renderPlist({ program: [...program, "watch", "run"], everyMs: await w.effectiveWatchEveryMs(everyMs, env), env }));
             log.info(`would write ${w.plistPath(env)} and load it with launchctl; nothing changed`);
             return 0;
           }
@@ -732,6 +732,12 @@ async function main(): Promise<number> {
           return 0;
         }
         case "status": {
+          let n: number;
+          try {
+            n = w.parseWatchLines(values.lines);
+          } catch (e) {
+            usage((e as Error).message);
+          }
           const st = await w.watchStatus();
           const on = st.enabled && !st.envOff;
           console.log(`watch: ${on ? "on" : "off"}${st.envOff ? " (MACSUB_WATCH=off)" : ""}`);
@@ -739,7 +745,7 @@ async function main(): Promise<number> {
           console.log(`every: ${fmtMinutes(st.everyMs)} · live sessions: ${st.live} · min gap between swaps: ${fmtMinutes(st.minDwellMs)}`);
           if (st.lastSwapAt !== undefined) console.log(`last watcher swap: ${new Date(st.lastSwapAt).toISOString()}`);
           console.log(`log: ${st.log}`);
-          const lines = await w.watchLogTail(process.env, values.lines !== undefined ? Number(values.lines) : 10);
+          const lines = await w.watchLogTail(process.env, n);
           for (const l of lines) console.log(`  ${l}`);
           return 0;
         }
