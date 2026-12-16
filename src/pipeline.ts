@@ -177,7 +177,7 @@ export async function ensureHealthy(
   accountName: string,
   opts: EnsureOptions = {},
 ): Promise<HealthResult> {
-  const rec = await vault.get(accountName);
+  let rec = await vault.get(accountName);
   if (rec === null) {
     throw new Error(`macsub: unknown account "${accountName}"`);
   }
@@ -228,7 +228,9 @@ export async function ensureHealthy(
     } catch (err) {
       if (err instanceof StaleSessionError) {
         log.warn("saved web session is stale — marking and trying the browser agent");
-        await vault.save({ ...rec, webSession: { ...rec.webSession, stale: true } });
+        // the browser login below saves from this record: keep the mark in it
+        rec = { ...rec, webSession: { ...rec.webSession, stale: true } };
+        await vault.save(rec);
       } else {
         log.warn(`web-session login failed: ${describeError(err)}`);
       }
