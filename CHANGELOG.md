@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.1 - 2026-12-15
+
+- An automatic or on-limit swap that fails or throws now takes its `lastSwap`
+  record back, like a manual swap does since 0.7.0, so a late limit hook still
+  blames the account the last real swap left (finishes #51).
+
 ## 0.7.0 - 2026-12-15
 
 Fixes from an audit of 0.6.1. Every fix has a test that failed on 0.6.1.

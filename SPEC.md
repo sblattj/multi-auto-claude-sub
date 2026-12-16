@@ -379,8 +379,8 @@ skipped; neither command exits non-zero.
 
 Recorded limits (`src/usage/limits.ts`, `~/.macsub/limits.json`): `until` (account →
 epoch ms it counts as blocked to) and `lastSwap` `{from, to, at}` (automatic and
-manual swaps, written just before the swap runs; a failed manual swap puts the
-previous record back, an automatic swap does not). `until` = the per-model reset when one is at ≥100%, else now + 1h. Never the weekly reset: the usage
+manual swaps, written just before the swap runs; a swap that fails or throws puts
+the previous record back, automatic and manual alike). `until` = the per-model reset when one is at ≥100%, else now + 1h. Never the weekly reset: the usage
 numbers show a spent week themselves. A limit reported within 2 min of a swap to the
 active account belongs to the account just left. Read by every ranking caller
 (`usage`, `best`, `autoBest`, `statusline`).
