@@ -7,6 +7,7 @@ import { randomUUID } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import type { AccountRecord, Vault } from "../types.js";
 import { pathsFor } from "../paths.js";
+import { acquireDirLock } from "../swap/locks.js";
 
 /** Atomic write: tmp file (mode `mode`) in the same dir, then rename over the
  *  target. chmod ensures the mode even if the tmp name is reused. */
@@ -15,6 +16,12 @@ export async function writeFileAtomic(path: string, data: string, mode: number =
   await writeFile(tmp, data, { mode });
   await chmod(tmp, mode);
   await rename(tmp, path);
+}
+
+/** True only for the temp names writeFileAtomic creates:
+ *  `.<file>.tmp-<pid>-<uuid>`. An account named "acme.tmpl" is not one. */
+function isAtomicTempName(f: string): boolean {
+  return /^\..+\.tmp-\d+-[0-9a-f-]{36}$/.test(f);
 }
 
 export interface VaultOptions {
@@ -30,6 +37,13 @@ export function createVault(opts: VaultOptions = {}): Vault {
 function slugify(name: string): string {
   const s = name.replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^\.+/, "");
   return s.length > 0 ? s : "account";
+}
+
+/** Two names with the same key share one record file: "work 1" and "work-1"
+ *  slugify alike, and "Work" and "work" are one file on a case-insensitive file
+ *  system (the macOS default). */
+export function accountFileKey(name: string): string {
+  return `${slugify(name)}.json`.toLowerCase();
 }
 
 class FileVault implements Vault {
@@ -60,7 +74,7 @@ class FileVault implements Vault {
     }
     const recs: AccountRecord[] = [];
     for (const f of files) {
-      if (!f.endsWith(".json") || f.includes(".tmp")) continue;
+      if (!f.endsWith(".json") || isAtomicTempName(f)) continue;
       try {
         recs.push(JSON.parse(await readFile(join(this.accountsDir, f), "utf8")) as AccountRecord);
       } catch {
@@ -78,6 +92,24 @@ class FileVault implements Vault {
 
   async save(rec: AccountRecord): Promise<void> {
     await this.ensureAccounts();
+    // Refuse to overwrite a file that holds another account's record. A file
+    // that already holds this name is an update (on a case-sensitive file
+    // system an older vault may hold both "Work.json" and "work.json").
+    const key = accountFileKey(rec.name);
+    const held: string[] = [];
+    for (const f of await readdir(this.accountsDir)) {
+      if (f.toLowerCase() !== key) continue;
+      try {
+        const n = (JSON.parse(await readFile(join(this.accountsDir, f), "utf8")) as Partial<AccountRecord>).name;
+        if (typeof n === "string") held.push(n);
+      } catch {
+        // unreadable: list() skips it too, so nothing is lost by replacing it
+      }
+    }
+    const other = held.find((n) => n !== rec.name);
+    if (other !== undefined && !held.includes(rec.name)) {
+      throw new Error(`macsub: account "${other}" already exists and is stored in the same file as "${rec.name}"; pick another name`);
+    }
     await writeFileAtomic(
       join(this.accountsDir, `${slugify(rec.name)}.json`),
       JSON.stringify(rec, null, 2) + "\n",
@@ -89,6 +121,7 @@ class FileVault implements Vault {
     const rec = await this.get(name);
     if (!rec) throw new Error(`no vaulted account named "${name}"`);
     await unlink(join(this.accountsDir, `${slugify(name)}.json`));
+    if ((await this.activeAccount()) === name) await this.setActive(null);
   }
 
   async activeAccount(): Promise<string | null> {
@@ -127,10 +160,22 @@ export async function readVaultConfig(home: string = pathsFor().macsubHome): Pro
   }
 }
 
-/** read-modify-write: keys not in `patch` are kept */
-export async function updateVaultConfig(patch: VaultConfig, home: string = pathsFor().macsubHome): Promise<void> {
+/** read-modify-write: keys not in `patch` are kept. `patch` may be a function
+ *  of the current config (for nested keys such as `watch`). Runs under
+ *  <home>/.config.lock so overlapping writers (a watcher tick, a manual swap)
+ *  both keep their keys. Nothing calls this while already holding that lock. */
+export async function updateVaultConfig(
+  patch: VaultConfig | ((cur: VaultConfig) => VaultConfig),
+  home: string = pathsFor().macsubHome,
+): Promise<void> {
   await mkdir(home, { recursive: true });
   await chmod(home, 0o700);
-  const cur = await readVaultConfig(home);
-  await writeFileAtomic(join(home, "config.json"), JSON.stringify({ ...cur, ...patch }, null, 2) + "\n", 0o600);
+  const lock = await acquireDirLock(join(home, ".config.lock"), { staleMs: 10_000, pollMs: 20 });
+  try {
+    const cur = await readVaultConfig(home);
+    const change = typeof patch === "function" ? patch(cur) : patch;
+    await writeFileAtomic(join(home, "config.json"), JSON.stringify({ ...cur, ...change }, null, 2) + "\n", 0o600);
+  } finally {
+    await lock.release();
+  }
 }

@@ -61,8 +61,13 @@ export async function readWatchConfig(env: NodeJS.ProcessEnv = process.env): Pro
 
 export async function updateWatchConfig(patch: WatchConfig, env: NodeJS.ProcessEnv = process.env): Promise<WatchConfig> {
   const home = pathsFor(env).macsubHome;
-  const next = { ...(await readWatchConfig(env)), ...patch };
-  await updateVaultConfig({ watch: next }, home);
+  let next: WatchConfig = patch;
+  // read the current watch keys under the config lock, so overlapping writers merge
+  await updateVaultConfig((cur) => {
+    const w = cur.watch;
+    next = { ...(typeof w === "object" && w !== null && !Array.isArray(w) ? (w as WatchConfig) : {}), ...patch };
+    return { watch: next };
+  }, home);
   return next;
 }
 

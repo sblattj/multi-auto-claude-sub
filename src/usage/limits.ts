@@ -93,3 +93,21 @@ export async function recordLimit(
   });
   return name;
 }
+
+/** An account was renamed: its recorded limit and the last swap follow it.
+ *  A leftover entry under the new name is stale (no account had that name). */
+export async function renameInLimits(file: string, from: string, to: string): Promise<void> {
+  const cur = await readLimits(file);
+  const s = cur.lastSwap;
+  if (!(from in cur.until) && !(to in cur.until) && !(s && (s.from === from || s.to === from))) return;
+  await update(file, (state) => {
+    const until = { ...state.until };
+    const moved = until[from];
+    delete until[from];
+    delete until[to];
+    if (moved !== undefined) until[to] = moved;
+    const ls = state.lastSwap;
+    const swap = (n: string) => (n === from ? to : n);
+    return { ...state, until, ...(ls ? { lastSwap: { ...ls, from: swap(ls.from), to: swap(ls.to) } } : {}) };
+  });
+}
