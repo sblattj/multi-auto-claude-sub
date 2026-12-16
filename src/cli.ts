@@ -706,7 +706,7 @@ async function main(): Promise<number> {
           const minDwellMs = values["min-dwell"] !== undefined ? parseDuration(values["min-dwell"]) : undefined;
           if (values["dry-run"]) {
             const env = process.env;
-            console.log(w.renderPlist({ program: [...program, "watch", "run"], everyMs: Math.max(w.MIN_WATCH_EVERY_MS, everyMs ?? w.DEFAULT_WATCH_EVERY_MS), env }));
+            console.log(w.renderPlist({ program: [...program, "watch", "run"], everyMs: await w.effectiveWatchEveryMs(everyMs, env), env }));
             log.info(`would write ${w.plistPath(env)} and load it with launchctl; nothing changed`);
             return 0;
           }

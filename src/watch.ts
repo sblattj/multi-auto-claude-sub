@@ -350,11 +350,18 @@ function domain(uid: number | undefined): string {
   return `gui/${uid ?? process.getuid?.() ?? 501}`;
 }
 
+/** The interval `watch start` installs: the flag, else what an earlier
+ *  `watch start` saved, else the default; never under the minimum. `--dry-run`
+ *  uses this too, so the preview matches the install. */
+export async function effectiveWatchEveryMs(everyMs: number | undefined, env: NodeJS.ProcessEnv = process.env): Promise<number> {
+  return Math.max(MIN_WATCH_EVERY_MS, everyMs ?? (await readWatchConfig(env)).everyMs ?? DEFAULT_WATCH_EVERY_MS);
+}
+
 export async function watchStart(o: InstallOptions): Promise<{ plist: string; cfg: WatchConfig }> {
   const env = o.env ?? process.env;
   const home = pathsFor(env).macsubHome;
   // flags not given keep what an earlier `watch start` set
-  const everyMs = Math.max(MIN_WATCH_EVERY_MS, o.everyMs ?? (await readWatchConfig(env)).everyMs ?? DEFAULT_WATCH_EVERY_MS);
+  const everyMs = await effectiveWatchEveryMs(o.everyMs, env);
   const path = plistPath(env);
   // what to put back if launchd refuses the agent
   const prevWatch = (await readVaultConfig(home)).watch;
