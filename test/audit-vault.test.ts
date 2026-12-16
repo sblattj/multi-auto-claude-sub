@@ -82,6 +82,24 @@ test("#21 control: renaming an account to a case or slug variant of its own name
   assert.equal(await v.activeAccount(), "Work-1");
 });
 
+test("#21 control: case-sensitive file system with both 'Work' and 'work' vaulted, each still re-saves", async (t) => {
+  const home = await tmpHome(t, "cs");
+  const v = createVault({ home });
+  await v.save(rec("work", "one@example.com"));
+  const dir = join(home, "accounts");
+  await writeFile(join(dir, "Work.json"), JSON.stringify(rec("Work", "two@example.com")));
+  if ((await readdir(dir)).length < 2) {
+    t.skip("case-insensitive file system: two case-variant files cannot exist");
+    return;
+  }
+  await v.save(rec("work", "one-new@example.com"));
+  await v.save(rec("Work", "two-new@example.com"));
+  assert.deepEqual(
+    (await v.list()).map((r) => [r.name, r.oauthAccount.emailAddress]).sort(),
+    [["Work", "two-new@example.com"], ["work", "one-new@example.com"]],
+  );
+});
+
 // ---- #22: ".tmp" substring filter ----
 
 test("#22 an account whose name contains '.tmp' is listed and found", async (t) => {

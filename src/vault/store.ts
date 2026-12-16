@@ -92,19 +92,23 @@ class FileVault implements Vault {
 
   async save(rec: AccountRecord): Promise<void> {
     await this.ensureAccounts();
-    // Refuse to overwrite a file that holds another account's record.
+    // Refuse to overwrite a file that holds another account's record. A file
+    // that already holds this name is an update (on a case-sensitive file
+    // system an older vault may hold both "Work.json" and "work.json").
     const key = accountFileKey(rec.name);
+    const held: string[] = [];
     for (const f of await readdir(this.accountsDir)) {
       if (f.toLowerCase() !== key) continue;
-      let held: string | undefined;
       try {
-        held = (JSON.parse(await readFile(join(this.accountsDir, f), "utf8")) as Partial<AccountRecord>).name;
+        const n = (JSON.parse(await readFile(join(this.accountsDir, f), "utf8")) as Partial<AccountRecord>).name;
+        if (typeof n === "string") held.push(n);
       } catch {
-        continue; // unreadable: list() skips it too, so nothing is lost by replacing it
+        // unreadable: list() skips it too, so nothing is lost by replacing it
       }
-      if (typeof held === "string" && held !== rec.name) {
-        throw new Error(`macsub: account "${held}" already exists and is stored in the same file as "${rec.name}"; pick another name`);
-      }
+    }
+    const other = held.find((n) => n !== rec.name);
+    if (other !== undefined && !held.includes(rec.name)) {
+      throw new Error(`macsub: account "${other}" already exists and is stored in the same file as "${rec.name}"; pick another name`);
     }
     await writeFileAtomic(
       join(this.accountsDir, `${slugify(rec.name)}.json`),
