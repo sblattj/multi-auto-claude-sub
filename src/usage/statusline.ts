@@ -5,7 +5,8 @@
  * keychain; a stale cache is refreshed by a detached background process.
  */
 import { spawn } from "node:child_process";
-import { stat, utimes, writeFile } from "node:fs/promises";
+import { readdir, stat, unlink, utimes, writeFile } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 import type { UsageSnapshot } from "./usage.js";
 import { pickBest, rankAccounts } from "./rank.js";
 import { fmtDuration } from "./format.js";
@@ -82,27 +83,67 @@ export function needsRefresh(names: string[], cache: Record<string, UsageSnapsho
   });
 }
 
-/**
- * Start `macsub usage --refresh-cache` detached, at most once per
- * STATUSLINE_REFRESH_MS across every session's status line (marker mtime).
- */
-export async function spawnBackgroundRefresh(markerFile: string, now: number, argv: string[] = process.argv): Promise<boolean> {
+export type RefreshSpawner = (execPath: string, args: string[]) => void;
+
+const realSpawner: RefreshSpawner = (execPath, args) => {
+  const child = spawn(execPath, args, { detached: true, stdio: "ignore" });
+  child.on("error", () => {});
+  child.unref();
+};
+
+/** Claim the refresh slot: at most one caller per stale window gets true.
+ *  Callers that saw the same stale mtime race to create one claim file named
+ *  after it (O_EXCL), so only one of them wins; the winner then stamps the
+ *  marker, and later callers see it fresh. Claims of older windows are removed. */
+async function claimRefreshSlot(markerFile: string, now: number): Promise<boolean> {
+  let mtime: number;
   try {
-    const s = await stat(markerFile);
-    if (now - s.mtimeMs < STATUSLINE_REFRESH_MS) return false;
-    await utimes(markerFile, new Date(now), new Date(now));
+    mtime = (await stat(markerFile)).mtimeMs;
   } catch {
     try {
       await writeFile(markerFile, "", { mode: 0o600, flag: "wx" });
       await utimes(markerFile, new Date(now), new Date(now));
+      return true;
     } catch {
       return false; // another status line created it first
     }
   }
+  if (now - mtime < STATUSLINE_REFRESH_MS) return false;
+  const prefix = `${basename(markerFile)}.claim-`;
+  const claim = `${prefix}${Math.round(mtime)}`;
+  try {
+    await writeFile(join(dirname(markerFile), claim), "", { mode: 0o600, flag: "wx" });
+  } catch {
+    return false; // another status line claimed this window
+  }
+  await utimes(markerFile, new Date(now), new Date(now));
+  try {
+    for (const f of await readdir(dirname(markerFile))) {
+      if (f.startsWith(prefix) && f !== claim) await unlink(join(dirname(markerFile), f)).catch(() => {});
+    }
+  } catch {
+    /* leftover claims are harmless */
+  }
+  return true;
+}
+
+/**
+ * Start `macsub usage --refresh-cache` detached, at most once per
+ * STATUSLINE_REFRESH_MS across every session's status line (marker mtime).
+ */
+export async function spawnBackgroundRefresh(
+  markerFile: string,
+  now: number,
+  argv: string[] = process.argv,
+  spawnRefresher: RefreshSpawner = realSpawner,
+): Promise<boolean> {
+  try {
+    if (!(await claimRefreshSlot(markerFile, now))) return false;
+  } catch {
+    return false;
+  }
   const script = argv[1];
   if (!script) return false;
-  const child = spawn(process.execPath, [script, "usage", "--refresh-cache"], { detached: true, stdio: "ignore" });
-  child.on("error", () => {});
-  child.unref();
+  spawnRefresher(process.execPath, [script, "usage", "--refresh-cache"]);
   return true;
 }
