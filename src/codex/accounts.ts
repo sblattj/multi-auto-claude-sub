@@ -228,20 +228,34 @@ async function swapLocked(deps: CodexDeps, toName: string, opts: SwapOpts): Prom
  *  would end the copy macsub just saved). `codex login` revokes a live login
  *  before signing in (codex-rs/cli/src/login.rs, clear_existing_auth_before_login),
  *  so this has to run first. Then `codex login` signs in another. */
-export async function codexLogout(deps: CodexDeps): Promise<{ savedAs: string | null }> {
+export interface LogoutOpts {
+  /** clear the live login even when it can't be saved (an API key, an unsaved account) */
+  discardLive?: boolean;
+}
+
+export interface CodexLogoutResult {
+  /** the account the live login was saved into (null: none) */
+  savedAs: string | null;
+  /** a live login was removed (false: there was none) */
+  cleared: boolean;
+  warnings: string[];
+}
+
+export async function codexLogout(deps: CodexDeps, opts: LogoutOpts = {}): Promise<CodexLogoutResult> {
   return deps.vault.withLock(async () => {
     const active = await deps.vault.activeAccount();
     for (let tries = 1; ; tries++) {
+      const warnings: string[] = [];
       const live = await deps.store.read();
       if (!live) {
         await deps.vault.setActive(null);
-        return { savedAs: null };
+        return { savedAs: null, cleared: false, warnings };
       }
-      const owner = await saveOutgoing(deps, live, active, false, []);
+      const owner = await saveOutgoing(deps, live, active, opts.discardLive === true, warnings);
       try {
         await deps.store.write(null, live.text);
         await deps.vault.setActive(null);
-        return { savedAs: owner?.name ?? null };
+        return { savedAs: owner?.name ?? null, cleared: true, warnings };
       } catch (e) {
         if (!(e instanceof CodexChangedError) || tries >= MAX_TRIES) throw e;
       }

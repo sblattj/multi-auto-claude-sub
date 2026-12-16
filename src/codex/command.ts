@@ -25,8 +25,9 @@ Usage:
                                          install another saved account (alias: use); with
                                          exactly two accounts a bare swap toggles; --best
                                          picks by usage, the same rule as Claude accounts
-  macsub codex logout                    save the live login, then remove it on this machine
-                                         only, so codex login can sign in another account
+  macsub codex logout [--discard-live]   save the live login, then remove it on this machine
+                                         only, so codex login can sign in another account;
+                                         --discard-live removes a login macsub can't save
   macsub codex rm <name>                 remove an account from the Codex vault
 
 New codex sessions use the swapped account at once. A running codex keeps its tokens in
@@ -91,10 +92,13 @@ export async function runCodex(args: string[], deps: CodexDeps = defaultCodexDep
     }
 
     case "logout": {
-      const { savedAs } = await codexLogout(deps);
-      if (savedAs === null) log.info("no live Codex login; nothing to clear");
-      else log.info(`saved the live login as "${savedAs}" and removed it on this machine; now run codex login`);
-      return 0;
+      const { values } = parseArgs({ args: rest, options: { "discard-live": { type: "boolean" } }, allowPositionals: false });
+      const r = await codexLogout(deps, { discardLive: values["discard-live"] === true });
+      for (const w of r.warnings) log.warn(w);
+      if (!r.cleared) log.info("no live Codex login; nothing to clear");
+      else if (r.savedAs === null) log.info("removed the live login on this machine; now run codex login");
+      else log.info(`saved the live login as "${r.savedAs}" and removed it on this machine; now run codex login`);
+      return r.warnings.length > 0 ? 2 : 0;
     }
 
     case "ls": {
