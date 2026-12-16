@@ -9,7 +9,7 @@ import { HELP } from "../src/help.js";
 import { swapExitCode } from "../src/cli-rules.js";
 import { resolveLivePolicy, validateLiveFlag } from "../src/live-flag.js";
 import { recordSwapAround } from "../src/swap/record-swap.js";
-import { storeAccountPassword } from "../src/vault/keychain.js";
+import { readStoredPassword, storeAccountPassword } from "../src/vault/keychain.js";
 import { createActiveState } from "../src/vault/credentials.js";
 import { readLimits, recordLimit, recordSwap } from "../src/usage/limits.js";
 import type { CredentialBlob } from "../src/types.js";
@@ -59,6 +59,11 @@ interface FakeSecurity {
   dir: string;
   argv(): Promise<string[][]>;
   stdin(): Promise<string>;
+  /** what find-generic-password prints for a stored value, as measured on the
+   *  real tool: -w gives bare lowercase hex once a byte is non-ASCII or a
+   *  control char; -g (stderr) gives `password: 0x<HEX>  "..."` for those and
+   *  also for `"` or `\\`, else `password: "<value>"` */
+  setItem(value: string): Promise<void>;
 }
 
 /** A fake `security` that is the ONLY thing on PATH (the real one can't be
@@ -73,6 +78,7 @@ async function fakeSecurity(t: { after: (fn: () => Promise<void> | void) => void
     "for a in \"$@\"; do printf '%s\\037' \"$a\" >> \"$d/argv.log\"; done",
     "printf '\\n' >> \"$d/argv.log\"",
     'if [ "$1" = "-i" ]; then /bin/cat >> "$d/stdin.log"; [ -n "$FAKE_SECURITY_FAIL" ] && { echo "security: unknown command" >&2; exit 1; }; exit 0; fi',
+    'if [ "$1" = "find-generic-password" ]; then [ -f "$d/find-w" ] || { echo "security: The specified item could not be found in the keychain." >&2; exit 44; }; case " $* " in *" -w "*) /bin/cat "$d/find-w";; *" -g "*) echo "keychain: \"test\""; /bin/cat "$d/find-g" >&2;; esac; exit 0; fi',
     'if [ "$1" = "delete-generic-password" ]; then echo "security: The specified item could not be found in the keychain." >&2; exit 44; fi',
     'if [ -n "$FAKE_SECURITY_FAIL" ]; then echo "security: failed: $*" >&2; exit 1; fi',
     "exit 0",
@@ -95,6 +101,13 @@ async function fakeSecurity(t: { after: (fn: () => Promise<void> | void) => void
         .filter(Boolean)
         .map((l) => l.split("\x1f").filter((a, i, all) => i < all.length - 1 || a !== "")),
     stdin: async () => readFile(join(dir, "stdin.log"), "utf8").catch(() => ""),
+    setItem: async (value: string) => {
+      const bytes = Buffer.from(value, "utf8");
+      const odd = bytes.some((c) => c < 0x20 || c > 0x7e);
+      await writeFile(join(dir, "find-w"), (odd ? bytes.toString("hex") : value) + "\n");
+      const gHex = odd || /["\\]/.test(value);
+      await writeFile(join(dir, "find-g"), gHex ? `password: 0x${bytes.toString("hex").toUpperCase()}  "..."\n` : `password: "${value}"\n`);
+    },
   };
 }
 
@@ -194,7 +207,7 @@ test("#S1 keychain round-trip on macsub-test-credentials: quotes, spaces, backsl
   });
   await cleanup();
   const state = createActiveState({ keychainService: TEST_SERVICE, configDir: dir, claudeJsonPath: join(dir, ".claude.json"), env: { HOME: dir }, platform: "darwin" });
-  for (const b of [blob(`a b "c" \\d 'e' $HOME #`), blob("mid", { pad: `say "hi" \\ there `.repeat(100) }), blob("big", { pad: "x".repeat(6000) })]) {
+  for (const b of [blob(`a b "c" \\d 'e' $HOME #`), blob("mid", { pad: `say "hi" \\ it's #1 $HOME \`x\` Zoë `.repeat(70) }), blob("big", { pad: "x".repeat(6000) })]) {
     await state.writeCredential(b);
     assert.deepEqual(await state.readCredential(), b, `round trip of a ${JSON.stringify(b).length}-byte blob`);
   }
@@ -203,6 +216,10 @@ test("#S1 keychain round-trip on macsub-test-credentials: quotes, spaces, backsl
   await storeAccountPassword(acct, pw, TEST_SERVICE);
   const { stdout } = await execFileP("/usr/bin/security", ["find-generic-password", "-s", TEST_SERVICE, "-a", acct, "-w"]);
   assert.equal(stdout.replace(/\n$/, ""), pw);
+  for (const p of [pw, "pässword", "cafe1234"]) {
+    await storeAccountPassword(acct, p, TEST_SERVICE);
+    assert.equal(await readStoredPassword(acct, TEST_SERVICE), p, "password read back");
+  }
 });
 
 test("#S5 readCredential reads a blob with non-ASCII text (security -w prints it as hex)", async (t) => {
@@ -226,6 +243,35 @@ test("#S5 readCredential reads a blob with non-ASCII text (security -w prints it
   const b = blob("s5", { note: "Zoë é ü" });
   await state.writeCredential(b);
   assert.deepEqual(await state.readCredential(), b);
+});
+
+test("#S5 readCredential decodes the hex security -w prints for a blob with non-ASCII text", async (t) => {
+  const fake = await fakeSecurity(t);
+  const dir = await mkdtemp(join(tmpdir(), "macsub-s5f-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const state = createActiveState({ platform: "darwin", keychainService: TEST_SERVICE, configDir: dir, claudeJsonPath: join(dir, ".claude.json"), env: { HOME: dir } });
+  const b = blob("s5", { note: "Zoë é ü" });
+  await fake.setItem(JSON.stringify(b));
+  assert.deepEqual(await state.readCredential(), b);
+  // plain ASCII output is read as before
+  await fake.setItem(JSON.stringify(blob("ascii")));
+  assert.deepEqual(await state.readCredential(), blob("ascii"));
+});
+
+test("#S6 a stored password with non-ASCII text reads back as itself, not as hex", async (t) => {
+  if (process.platform !== "darwin") return t.skip("readStoredPassword is macOS-only");
+  const fake = await fakeSecurity(t);
+  await fake.setItem("pässword");
+  assert.equal(await readStoredPassword("me", TEST_SERVICE), "pässword");
+});
+
+test("#S6 hex-looking and quoted passwords read back unchanged", async (t) => {
+  if (process.platform !== "darwin") return t.skip("readStoredPassword is macOS-only");
+  const fake = await fakeSecurity(t);
+  for (const pw of ["cafe1234", `a "q" \\ b`, "plain pass"]) {
+    await fake.setItem(pw);
+    assert.equal(await readStoredPassword("me", TEST_SERVICE), pw);
+  }
 });
 
 // ------------------------------------------------------------ S2 exit code
