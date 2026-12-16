@@ -395,6 +395,8 @@ export async function watchStart(o: InstallOptions): Promise<{ plist: string; cf
     if (prevPlist === null) await rm(path, { force: true }).catch(() => {});
     else await writeFile(path, prevPlist, { mode: 0o644 }).catch(() => {});
     await updateVaultConfig({ watch: prevWatch }, home).catch(() => {});
+    // the bootout above unloaded the earlier agent: load it again (best effort)
+    if (prevPlist !== null) await lc(["bootstrap", domain(o.uid), path]).catch(() => {});
     throw new Error(`launchctl bootstrap failed (${r.code}): ${r.stderr.trim()}`);
   }
   return { plist: path, cfg };
