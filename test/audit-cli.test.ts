@@ -164,7 +164,7 @@ test("#S1 a newline in an account name cannot inject a second security command",
   assert.deepEqual(await fake.argv(), [], "security was not run");
 });
 
-test("#S1 a blob too long for one `security -i` line is never cut: argv fallback, whole value", async (t) => {
+test("#S1 a blob too long for one `security -i` line is never cut and never goes on argv: fails closed", async (t) => {
   const fake = await fakeSecurity(t);
   const dir = await mkdtemp(join(tmpdir(), "macsub-s1b-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -178,17 +178,25 @@ test("#S1 a blob too long for one `security -i` line is never cut: argv fallback
   assert.ok(Buffer.byteLength(midLines[0]!) < 4000, "line stays under the -i buffer");
   assert.ok(/ -w "/.test(midLines[0]!), "quoted -w form");
   assert.equal(secretFromLine(midLines[0]!), JSON.stringify(mid));
-  // 6 KB can't fit any line: the old argv path, never a truncated stdin line
+  const callsBefore = (await fake.argv()).length;
+  // 6 KB can't fit any line: refused before anything runs, the old item stays
   const big = blob("big", { pad: "x".repeat(6000) });
-  await state.writeCredential(big);
+  await assert.rejects(() => state.writeCredential(big), /too long.*command line/);
   assert.equal((await fake.stdin()).split("\n").filter(Boolean).length, 1, "nothing more on stdin");
-  const adds = (await fake.argv()).filter((a) => a[0] === "add-generic-password");
-  assert.equal(adds.length, 1);
-  assert.equal(adds[0]![adds[0]!.length - 1], JSON.stringify(big));
+  const after = (await fake.argv()).slice(callsBefore);
+  assert.deepEqual(after.map((a) => a[0]), [], "no security call at all: no delete, no argv add");
+  for (const a of await fake.argv()) assert.ok(!a.join(" ").includes("sk-ant-fake-access-big"), "secret on argv");
+});
+
+test("#S1 a password too long for one `security -i` line fails closed, off argv", async (t) => {
+  const fake = await fakeSecurity(t);
+  const pw = "p".repeat(5000);
+  await assert.rejects(() => storeAccountPassword("acct", pw, TEST_SERVICE), (e: Error) => /too long/.test(e.message) && !e.message.includes(pw));
+  assert.deepEqual(await fake.argv(), [], "security was not run");
 });
 
 // real keychain, test service only: values with quotes, spaces, backslashes and
-// non-ASCII, short (hex line), 3 KB (quoted line) and 6 KB (argv fallback)
+// non-ASCII, short (hex line) and 3 KB (quoted line); 6 KB is refused
 test("#S1 keychain round-trip on macsub-test-credentials: quotes, spaces, backslashes, sizes (guard)", async (t) => {
   if (!keychainTests) return t.skip("real keychain: set MACSUB_KEYCHAIN_TESTS=1 on macOS");
   const dir = await mkdtemp(join(tmpdir(), "macsub-s1kc-"));
@@ -207,10 +215,13 @@ test("#S1 keychain round-trip on macsub-test-credentials: quotes, spaces, backsl
   });
   await cleanup();
   const state = createActiveState({ keychainService: TEST_SERVICE, configDir: dir, claudeJsonPath: join(dir, ".claude.json"), env: { HOME: dir }, platform: "darwin" });
-  for (const b of [blob(`a b "c" \\d 'e' $HOME #`), blob("mid", { pad: `say "hi" \\ it's #1 $HOME \`x\` Zoë `.repeat(70) }), blob("big", { pad: "x".repeat(6000) })]) {
+  for (const b of [blob(`a b "c" \\d 'e' $HOME #`), blob("mid", { pad: `say "hi" \\ it's #1 $HOME \`x\` Zoë `.repeat(70) })]) {
     await state.writeCredential(b);
     assert.deepEqual(await state.readCredential(), b, `round trip of a ${JSON.stringify(b).length}-byte blob`);
   }
+  const before = await state.readCredential();
+  await assert.rejects(() => state.writeCredential(blob("big", { pad: "x".repeat(6000) })), /too long/);
+  assert.deepEqual(await state.readCredential(), before, "a refused write leaves the stored item alone");
   const pw = `p "w" \\ x y 'z'`;
   const acct = `acct "q" \\ s`;
   await storeAccountPassword(acct, pw, TEST_SERVICE);
