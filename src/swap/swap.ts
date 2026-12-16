@@ -76,6 +76,21 @@ export async function swap(
         // outside macsub). Re-vault it only under the record it belongs to.
         let outgoingRec = await vault.get(from);
         let revaultName = from;
+        // A placeholder active record (added before Claude Code knew its
+        // email) can't be checked against the live login, but the live login
+        // may still be another vaulted account: re-vault it there when exactly
+        // one other record matches; otherwise the placeholder takes it.
+        if (outgoingRec && outgoingAcc && isPlaceholder(outgoingRec.oauthAccount) && !isPlaceholder(outgoingAcc)) {
+          const others = (await vault.list()).filter((r) => r.name !== from && sameIdentity(outgoingAcc, r.oauthAccount));
+          if (others.length === 1) {
+            outgoingRec = others[0]!;
+            revaultName = outgoingRec.name;
+            warnings.push(
+              `the live login ${outgoingAcc.emailAddress} is vaulted as "${revaultName}", not the active "${from}"; ` +
+              `re-vaulted it under "${revaultName}"`,
+            );
+          }
+        }
         if (outgoingRec && outgoingAcc && !isPlaceholder(outgoingRec.oauthAccount) &&
             !sameIdentity(outgoingAcc, outgoingRec.oauthAccount)) {
           const matches = (await vault.list()).filter((r) => sameIdentity(outgoingAcc, r.oauthAccount));
