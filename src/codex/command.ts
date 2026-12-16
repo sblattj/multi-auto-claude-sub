@@ -8,7 +8,7 @@ import { CodexVault, codexVaultHome } from "./vault.js";
 import { accessExpiry, describe, hasLogin, identityOf, sameIdentity } from "./identity.js";
 import { defaultFetch } from "./oauth.js";
 import { type CodexUsage, toCandidate } from "./usage.js";
-import { psCodexSessions } from "./sessions.js";
+import { psCodexAppServers, psCodexSessions } from "./sessions.js";
 import { type CodexDeps, codexAdd, codexHealth, codexLogout, codexSwap, codexToggleTarget, codexUsageAll } from "./accounts.js";
 
 export const CODEX_HELP = `macsub codex: switch between Codex CLI (ChatGPT) accounts
@@ -32,7 +32,8 @@ Usage:
 
 New codex sessions use the swapped account at once. A running codex keeps its tokens in
 memory and refuses a login for a different account when it next reads auth.json, so
-restart running sessions (codex resume) after a swap.
+restart running sessions (codex resume) after a swap, and the Codex app or IDE extension
+(they run codex app-server).
 
 Only file storage is supported (cli_auth_credentials_store = "file", Codex's default).
 
@@ -67,6 +68,7 @@ export function defaultCodexDeps(env: NodeJS.ProcessEnv = process.env): CodexDep
     vault: new CodexVault(codexVaultHome(env)),
     fetch: defaultFetch,
     detectSessions: psCodexSessions(),
+    detectAppServers: psCodexAppServers(),
   };
 }
 
@@ -200,6 +202,9 @@ export async function runCodex(args: string[], deps: CodexDeps = defaultCodexDep
       log.info("new codex sessions use it now");
       if (r.runningSessions.length > 0) {
         log.info(`running codex sessions (pid ${r.runningSessions.join(", ")}) keep the old account; restart them (codex resume) to switch`);
+      }
+      if (r.runningAppServers.length > 0) {
+        log.info(`running Codex app servers (pid ${r.runningAppServers.join(", ")}) keep the old account; restart the Codex app or IDE extension to switch`);
       }
       return r.warnings.length > 0 ? 2 : 0;
     }

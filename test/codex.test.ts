@@ -475,7 +475,8 @@ test("parseCodexPids counts codex binaries, not shells or editors that mention c
     "  105 /usr/local/bin/codex login",
     "  106 node /usr/local/lib/node_modules/@openai/codex/bin/codex.js",
   ].join("\n");
-  assert.deepEqual(parseCodexPids(ps, 1), [101, 102, 106]);
+  // 102 is an app server (Codex app, IDE extension): listed apart, not a session to resume (#45)
+  assert.deepEqual(parseCodexPids(ps, 1), [101, 106]);
 });
 
 /* ------------------------------------------------------------- command */

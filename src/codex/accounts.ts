@@ -28,6 +28,8 @@ export interface CodexDeps {
   vault: CodexVault;
   fetch: CodexFetch;
   detectSessions: DetectSessions;
+  /** running Codex app servers (Codex app, IDE extension); absent: not checked */
+  detectAppServers?: DetectSessions;
   now?: () => number;
   /** wait before re-reading auth.json after a swap (default 1500ms) */
   recheckMs?: number;
@@ -129,6 +131,8 @@ export interface CodexSwapResult {
   alreadyActive: boolean;
   /** pids of running Codex processes: they keep the old account until restarted */
   runningSessions: number[];
+  /** pids of running Codex app servers (Codex app, IDE extension): they keep the old account until the app restarts */
+  runningAppServers: number[];
   warnings: string[];
 }
 
@@ -161,12 +165,12 @@ async function swapLocked(deps: CodexDeps, toName: string, opts: SwapOpts): Prom
         if (rec && sameIdentity(rec.identity, liveId) && !sameLogin(rec.auth, live.auth)) await deps.vault.save(stamp(deps, rec, live.auth));
       }
       await deps.vault.setActive(toName);
-      return { from: toName, to: toName, alreadyActive: true, runningSessions: [], warnings };
+      return { from: toName, to: toName, alreadyActive: true, runningSessions: [], runningAppServers: [], warnings };
     }
     owner = await saveOutgoing(deps, live, active, opts.discardLive === true, warnings);
     if (owner?.name === toName) {
       await deps.vault.setActive(toName);
-      return { from: toName, to: toName, alreadyActive: true, runningSessions: [], warnings };
+      return { from: toName, to: toName, alreadyActive: true, runningSessions: [], runningAppServers: [], warnings };
     }
     try {
       written = await deps.store.write(target.auth, live?.text ?? null);
@@ -218,7 +222,13 @@ async function swapLocked(deps: CodexDeps, toName: string, opts: SwapOpts): Prom
   } catch {
     /* best effort */
   }
-  return { from: owner?.name ?? null, to: toName, alreadyActive: false, runningSessions, warnings };
+  let runningAppServers: number[] = [];
+  try {
+    runningAppServers = (await deps.detectAppServers?.()) ?? [];
+  } catch {
+    /* best effort */
+  }
+  return { from: owner?.name ?? null, to: toName, alreadyActive: false, runningSessions, runningAppServers, warnings };
 }
 
 /* -------------------------------------------------------------- logout */
