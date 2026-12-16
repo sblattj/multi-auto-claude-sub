@@ -3,6 +3,7 @@
 import { strict as assert } from "node:assert";
 import { mkdir, mkdtemp, readdir, readFile, rm, utimes } from "node:fs/promises";
 import { createRequire, syncBuiltinESMExports } from "node:module";
+import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -101,20 +102,32 @@ test("#25 stale lock: a contender whose stale view is outdated does not break th
   const old = new Date(Date.now() - 120_000);
   await utimes(p, old, old);
 
-  // Deterministic interleave: A sees the lock stale; at A's first attempt to
-  // break it (rm or rename of the lock path), B runs a whole acquire first: B
-  // also sees it stale, breaks it and takes it. A then acts on its outdated view.
-  let b: Awaited<ReturnType<typeof acquireDirLock>> | null = null;
+  // Deterministic interleave: A stats the lock and sees it stale; before that
+  // stat returns to A, B runs a whole acquire (B also sees it stale, breaks it
+  // and takes it). A then goes on with its outdated stale view. From then on,
+  // every fs call checks (synchronously) that B's lock is still at its path:
+  // a contender must never remove or move a live lock, not even briefly.
+  let b = null as Awaited<ReturnType<typeof acquireDirLock>> | null;
   let armed = true;
-  const realRm = fsp.rm;
-  const realRename = fsp.rename;
-  const interleave = async (target: unknown): Promise<void> => {
-    if (!armed || String(target) !== p) return;
-    armed = false;
-    b = await acquireDirLock(p, { staleMs: 60_000, waitMs: 1_000, pollMs: 10 });
+  const disturbed: string[] = [];
+  const watch = (op: string): void => {
+    if (b && !existsSync(join(p, ".macsub-owner"))) disturbed.push(op);
   };
-  (fsp as { rm: typeof fsp.rm }).rm = async (target, o) => { await interleave(target); return realRm(target, o); };
-  (fsp as { rename: typeof fsp.rename }).rename = async (from, to) => { await interleave(from); return realRename(from, to); };
+  const real = { stat: fsp.stat, rm: fsp.rm, rename: fsp.rename, mkdir: fsp.mkdir };
+  const patch = fsp as unknown as Record<keyof typeof real, unknown>;
+  patch.stat = async (target: string, o?: never) => {
+    watch(`stat ${target}`);
+    const res = await real.stat(target, o);
+    if (armed && String(target) === p) {
+      armed = false;
+      b = await acquireDirLock(p, { staleMs: 60_000, waitMs: 1_000, pollMs: 10 });
+    }
+    watch(`after stat ${target}`);
+    return res;
+  };
+  patch.rm = async (target: string, o?: never) => { watch(`rm ${target}`); const r = await real.rm(target, o); watch(`after rm ${target}`); return r; };
+  patch.rename = async (from: string, to: string) => { watch(`rename ${from}`); const r = await real.rename(from, to); watch(`after rename ${from}`); return r; };
+  patch.mkdir = async (target: string, o?: never) => { watch(`mkdir ${target}`); const r = await real.mkdir(target, o); watch(`after mkdir ${target}`); return r; };
   syncBuiltinESMExports();
   let aErr: unknown = null;
   let a: Awaited<ReturnType<typeof acquireDirLock>> | null = null;
@@ -123,16 +136,16 @@ test("#25 stale lock: a contender whose stale view is outdated does not break th
   } catch (e) {
     aErr = e;
   } finally {
-    (fsp as { rm: typeof fsp.rm }).rm = realRm;
-    (fsp as { rename: typeof fsp.rename }).rename = realRename;
+    Object.assign(patch, real);
     syncBuiltinESMExports();
   }
-  assert.ok(b, "B took the lock during A's break");
+  assert.ok(b, "B took the lock while A held a stale view");
   const owner = await readFile(join(p, ".macsub-owner"), "utf8").catch(() => "(missing)");
   const aHeld = a !== null;
   if (a) await a.release();
   await b!.release();
   assert.equal(aHeld, false, "A must not hold the lock while B holds it");
+  assert.deepEqual(disturbed, [], "B's live lock never left its path");
   assert.ok(aErr instanceof LockTimeoutError, `A waits on B's fresh lock, got ${String(aErr)}`);
   assert.equal(owner.trim(), b!.token, "B's lock dir and owner token are intact");
 });
