@@ -38,6 +38,13 @@ function slugify(name: string): string {
   return s.length > 0 ? s : "account";
 }
 
+/** Two names with the same key share one record file: "work 1" and "work-1"
+ *  slugify alike, and "Work" and "work" are one file on a case-insensitive file
+ *  system (the macOS default). */
+export function accountFileKey(name: string): string {
+  return `${slugify(name)}.json`.toLowerCase();
+}
+
 class FileVault implements Vault {
   constructor(private readonly home: string) {}
 
@@ -84,6 +91,20 @@ class FileVault implements Vault {
 
   async save(rec: AccountRecord): Promise<void> {
     await this.ensureAccounts();
+    // Refuse to overwrite a file that holds another account's record.
+    const key = accountFileKey(rec.name);
+    for (const f of await readdir(this.accountsDir)) {
+      if (f.toLowerCase() !== key) continue;
+      let held: string | undefined;
+      try {
+        held = (JSON.parse(await readFile(join(this.accountsDir, f), "utf8")) as Partial<AccountRecord>).name;
+      } catch {
+        continue; // unreadable: list() skips it too, so nothing is lost by replacing it
+      }
+      if (typeof held === "string" && held !== rec.name) {
+        throw new Error(`macsub: account "${held}" already exists and is stored in the same file as "${rec.name}"; pick another name`);
+      }
+    }
     await writeFileAtomic(
       join(this.accountsDir, `${slugify(rec.name)}.json`),
       JSON.stringify(rec, null, 2) + "\n",
