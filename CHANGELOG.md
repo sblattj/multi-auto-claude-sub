@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.2 - 2026-12-15
+
+- A Keychain secret too long for one `security -i` line (about 3.9 KB) is now
+  refused with a clear error instead of being passed on `security`'s command
+  line, where `ps` would show it. The check runs before the old item is
+  deleted, so the stored credential stays as it was (finishes #49).
+- No em dashes left in the source, docs, tests or package description; a test
+  now fails on any.
+
 ## 0.7.1 - 2026-12-15
 
 - An automatic or on-limit swap that fails or throws now takes its `lastSwap`

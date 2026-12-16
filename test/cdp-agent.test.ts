@@ -24,7 +24,7 @@ test("runLoginAgent: no debug endpoint -> stage no-chrome, listener still closed
   assert.equal(isClosed(), true);
 });
 
-test("runLoginAgent: happy path - callback already captured (immediate listener)", async () => {
+test("runLoginAgent: main path - callback already captured (immediate listener)", async () => {
   const { handle, resolve } = deferredCallback();
   const conn = new ScriptedAgentConn();
   resolve({ code: "CODE123", state: "ST9" });

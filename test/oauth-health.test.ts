@@ -94,7 +94,7 @@ test("health: assess dead boundary uses strict > now", () => {
   assert.equal(assess(cred({ refreshTokenExpiresAt: NOW - 1 }), NOW).level, "dead");
 });
 
-test("health: refreshWithCas happy path saves with lastRefreshedAt", async () => {
+test("health: refreshWithCas main path saves with lastRefreshedAt", async () => {
   const vault = new FakeVault([record()]);
   const client = new FakeRefresher(REFRESHED);
   const t0 = Date.now();

@@ -51,7 +51,7 @@ function stubFetch(responses: Array<{ status: number; body: unknown }>): { calls
   return { calls, fetch };
 }
 
-test("websession: full happy path - URL/headers/body of all three calls", async () => {
+test("websession: full main path - URL/headers/body of all three calls", async () => {
   const { calls, fetch } = stubFetch([ACCOUNT_OK, authzOk("auth_code_1"), TOKEN_OK]);
 
   const blob = await websessionLogin(SESSION_KEY, EMAIL, fetch);

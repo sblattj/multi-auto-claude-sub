@@ -4,7 +4,7 @@ import { focusAndType, FillError } from "../src/cdp/fill.js";
 import { EMAIL_FIELD_EXPR } from "../src/cdp/classify.js";
 import { ScriptedConn } from "./helpers.js";
 
-test("focusAndType: happy path - focus, verify, insertText, value-verify + input/change events", async () => {
+test("focusAndType: main path - focus, verify, insertText, value-verify + input/change events", async () => {
   const conn = new ScriptedConn({
     script: [{ ok: true }, { focused: true }, { ok: true }],
   });
