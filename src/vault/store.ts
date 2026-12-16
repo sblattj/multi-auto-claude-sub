@@ -95,6 +95,7 @@ class FileVault implements Vault {
     const rec = await this.get(name);
     if (!rec) throw new Error(`no vaulted account named "${name}"`);
     await unlink(join(this.accountsDir, `${slugify(name)}.json`));
+    if ((await this.activeAccount()) === name) await this.setActive(null);
   }
 
   async activeAccount(): Promise<string | null> {
