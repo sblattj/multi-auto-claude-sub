@@ -17,10 +17,11 @@ import { OAuthClient } from "./oauth/client.js";
 import type { TokenRefresher } from "./oauth/health.js";
 import { refreshAccount } from "./pipeline.js";
 import { pathsFor } from "./paths.js";
+import { recordSwapAround } from "./swap/record-swap.js";
 import { swap as realSwap } from "./swap/swap.js";
 import { acquireDirLock, LockTimeoutError } from "./swap/locks.js";
 import { collectUsage, readUsageCache, type AccountUsage } from "./usage/collect.js";
-import { limitsFileFor, readLimits, recordLimit, recordSwap } from "./usage/limits.js";
+import { limitsFileFor, readLimits, recordLimit } from "./usage/limits.js";
 import { isEarlyMove, pickBest, rankAccounts, rankOne, type Candidate, type Ranked } from "./usage/rank.js";
 import { describeRank } from "./usage/format.js";
 import { describeError } from "./util/net.js";
@@ -210,11 +211,19 @@ async function decideAndSwap(
         continue;
       }
 
-      await recordSwap(limitsFile, from, best.name, now());
-      const res = await (opts.swapImpl ?? realSwap)(vault, active, best.name, {
-        ...(opts.env ? { env: opts.env } : {}),
-        ...(opts.detectSessions ? { detectSessions: opts.detectSessions } : {}),
-      });
+      // recorded before the install (a late limit hook must find it), taken back if the swap fails or throws (#51)
+      const res = await recordSwapAround(
+        limitsFile,
+        from,
+        best.name,
+        now(),
+        () =>
+          (opts.swapImpl ?? realSwap)(vault, active, best.name, {
+            ...(opts.env ? { env: opts.env } : {}),
+            ...(opts.detectSessions ? { detectSessions: opts.detectSessions } : {}),
+          }),
+        (x) => x.outcome.startsWith("failed"),
+      );
       if (res.outcome.startsWith("failed")) {
         return { action: "skipped", from, reason: `swap to ${best.name} failed: ${res.outcome}${res.detail ? ` (${res.detail})` : ""}` };
       }
