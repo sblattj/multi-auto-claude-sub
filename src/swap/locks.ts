@@ -1,6 +1,7 @@
 /** mkdir-based directory locks compatible with Claude Code's proper-lockfile
  * usage (a competing CC process creates the same directory). A lock whose dir
- * mtime is older than the stale window is broken (rm -rf) and retaken. */
+ * mtime is older than the stale window is broken (rm -rf, under a breaker
+ * guard, see breakStaleLock) and retaken. */
 
 import { mkdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
@@ -36,6 +37,44 @@ const OWNER_FILE = ".macsub-owner";
 
 function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
+}
+
+/** Remove the lock dir at `path` if it is (still) stale. Several contenders
+ *  can see the same lock stale; one of them may break it and take a fresh lock
+ *  before another acts on its now outdated view. So breakers take a guard dir
+ *  (`<path>.breaking`, mkdir is atomic) and re-check staleness under it: a
+ *  fresh lock is never removed by a macsub breaker. true = the lock is gone,
+ *  retry now; false = busy (fresh lock, or another breaker holds the guard). */
+async function breakStaleLock(path: string, staleMs: number): Promise<boolean> {
+  const guard = `${path}.breaking`;
+  try {
+    await mkdir(guard);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException)?.code !== "EEXIST") return false;
+    // held only for a stat and an rm; one this old was left by a crashed breaker
+    try {
+      const g = await stat(guard);
+      if (Date.now() - g.mtimeMs > staleMs) await rm(guard, { recursive: true, force: true });
+    } catch {
+      // gone already
+    }
+    return false;
+  }
+  try {
+    let s;
+    try {
+      s = await stat(path);
+    } catch {
+      return true; // already gone
+    }
+    if (Date.now() - s.mtimeMs <= staleMs) return false; // retaken (or touched) since our check
+    await rm(path, { recursive: true, force: true });
+    return true;
+  } catch {
+    return false;
+  } finally {
+    await rm(guard, { recursive: true, force: true }).catch(() => {});
+  }
 }
 
 /** Acquire a mkdir-based lock dir at `path`. The returned release() removes the
@@ -76,16 +115,9 @@ export async function acquireDirLock(path: string, opts: DirLockOptions = {}): P
         const s = await stat(path);
         stale = Date.now() - s.mtimeMs > staleMs;
       } catch {
-        stale = true; // dir vanished mid-check → retry immediately
+        continue; // dir vanished mid-check → retry immediately
       }
-      if (stale) {
-        try {
-          await rm(path, { recursive: true, force: true });
-        } catch {
-          // racing another breaker; loop will re-evaluate
-        }
-        continue;
-      }
+      if (stale && (await breakStaleLock(path, staleMs))) continue;
       if (Date.now() >= deadline) throw new LockTimeoutError(path);
       await sleep(pollMs);
     }
