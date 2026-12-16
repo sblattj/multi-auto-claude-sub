@@ -15,6 +15,7 @@ import type { ActiveState, CredentialBlob, OauthAccount } from "../types.js";
 import { pathsFor } from "../paths.js";
 import { writeFileAtomic } from "./store.js";
 import { withConfigLock } from "../swap/locks.js";
+import { prepareAddGenericPassword } from "./keychain.js";
 
 const execFileP = promisify(execFile);
 
@@ -84,18 +85,11 @@ class PlatformActiveState implements ActiveState {
   async writeCredential(blob: CredentialBlob): Promise<void> {
     const json = JSON.stringify(blob);
     if (this.plat === "darwin") {
+      // secret on stdin, not argv; checked before the delete
+      const add = prepareAddGenericPassword({ service: this.service, account: userInfo().username, secret: json });
       await this.keychainDeleteAll();
       try {
-        await execFileP("security", [
-          "add-generic-password",
-          "-U",
-          "-s",
-          this.service,
-          "-a",
-          userInfo().username,
-          "-w",
-          json,
-        ]);
+        await add();
       } catch (e) {
         throw new Error(`keychain write failed for service "${this.service}" (${errSummary(e)})`);
       }
