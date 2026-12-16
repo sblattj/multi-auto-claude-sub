@@ -135,6 +135,11 @@ export async function runKiro(args: string[], deps: KiroDeps = defaultKiroDeps()
           log.warn(`the live login is not "${active}" (${rec.identity.email}); it was changed outside macsub`);
           return 2;
         }
+        if (rec && !rec.identity && !sameLogin(rec.login, live!)) {
+          // saved without an email and its rows aren't live: another login, or the same one after a token refresh
+          log.warn(`macsub can't confirm the live login is "${active}" (saved without an email); if it is, run macsub kiro add ${active} --force`);
+          return 2;
+        }
       } catch (e) {
         log.warn((e as Error).message);
         return 2;

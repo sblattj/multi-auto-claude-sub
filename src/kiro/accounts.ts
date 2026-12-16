@@ -88,7 +88,11 @@ export async function kiroAdd(deps: KiroDeps, name: string, opts: AddOpts = {}):
         throw new Error(`"${name}" is already saved and macsub can't confirm the live login is the same account; --force to replace it`);
       }
     }
-    if (whoamiErr) warnings.push(`could not read who is logged in (${whoamiErr}); saved without an email, so swaps can't verify it`);
+    if (!identity && existing?.identity && sameLogin(existing.login, live)) {
+      // the rows are the saved ones, so it is the same account: keep its email
+      identity = existing.identity;
+      warnings.push(`could not read who is logged in (${whoamiErr}); kept the saved email ${existing.identity.email}`);
+    } else if (whoamiErr) warnings.push(`could not read who is logged in (${whoamiErr}); saved without an email, so swaps can't verify it`);
     for (const other of await deps.vault.list()) {
       if (other.name !== name && sameIdentity(other.identity, identity)) warnings.push(`the same account is also saved as "${other.name}"`);
     }

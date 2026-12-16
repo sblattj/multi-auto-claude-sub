@@ -28,6 +28,8 @@ export interface CodexDeps {
   vault: CodexVault;
   fetch: CodexFetch;
   detectSessions: DetectSessions;
+  /** running Codex app servers (Codex app, IDE extension); absent: not checked */
+  detectAppServers?: DetectSessions;
   now?: () => number;
   /** wait before re-reading auth.json after a swap (default 1500ms) */
   recheckMs?: number;
@@ -80,9 +82,30 @@ export async function codexAdd(deps: CodexDeps, name: string, opts: AddOpts = {}
 
 /* ---------------------------------------------------- the outgoing login */
 
-/** Work out whose login is live and save it into that account when the saved
- *  copy is older. Refuses (nothing written) when the owner is unknown, unless
- *  discardLive. */
+/** Save the live login into every record of its account whose copy differs
+ *  (one account may be saved under several names). Codex rotates the refresh
+ *  token in place, so any other copy of the live account holds a spent one.
+ *  Returns the records as saved, by name. */
+async function saveIntoAccount(deps: CodexDeps, recs: CodexRecord[], auth: CodexRecord["auth"], id: CodexIdentity): Promise<Map<string, CodexRecord>> {
+  const out = new Map<string, CodexRecord>();
+  for (const r of recs) {
+    if (!sameIdentity(r.identity, id)) continue;
+    if (sameLogin(r.auth, auth)) {
+      out.set(r.name, r);
+      continue;
+    }
+    const saved = stamp(deps, r, auth);
+    await deps.vault.save(saved);
+    out.set(r.name, saved);
+  }
+  return out;
+}
+
+/** Work out whose login is live and save it into that account, replacing the
+ *  saved copy (Codex rotates tokens, so the live one is the newest), and into
+ *  any other name saved for the same account. With several names, the active
+ *  one is the owner. Refuses (nothing written) when the owner is unknown,
+ *  unless discardLive. */
 async function saveOutgoing(deps: CodexDeps, live: LiveAuth | null, active: string | null, discardLive: boolean, warnings: string[]): Promise<CodexRecord | null> {
   if (!live) return null;
   const drop = (why: string): null => {
@@ -95,8 +118,12 @@ async function saveOutgoing(deps: CodexDeps, live: LiveAuth | null, active: stri
   }
   const recs = await deps.vault.list();
   const exact = recs.find((r) => sameLogin(r.auth, live.auth));
-  if (exact) return exact;
   const id = identityOf(live.auth);
+  if (exact) {
+    const exactId = id ?? exact.identity;
+    if (exactId) await saveIntoAccount(deps, recs, live.auth, exactId);
+    return exact;
+  }
   if (!id) {
     return drop("can't tell which account the live Codex login belongs to, so nothing was saved or replaced. Pass --discard-live to swap without saving it");
   }
@@ -109,9 +136,7 @@ async function saveOutgoing(deps: CodexDeps, live: LiveAuth | null, active: stri
         : `the live Codex login (${describe(id)}) is not saved, so nothing was replaced. Save it with \`macsub codex add <name>\` first, or pass --discard-live to drop it`,
     );
   }
-  const saved = stamp(deps, owner, live.auth);
-  await deps.vault.save(saved);
-  return saved;
+  return (await saveIntoAccount(deps, recs, live.auth, id)).get(owner.name) ?? owner;
 }
 
 /* ---------------------------------------------------------------- swap */
@@ -127,6 +152,8 @@ export interface CodexSwapResult {
   alreadyActive: boolean;
   /** pids of running Codex processes: they keep the old account until restarted */
   runningSessions: number[];
+  /** pids of running Codex app servers (Codex app, IDE extension): they keep the old account until the app restarts */
+  runningAppServers: number[];
   warnings: string[];
 }
 
@@ -148,10 +175,20 @@ async function swapLocked(deps: CodexDeps, toName: string, opts: SwapOpts): Prom
   let written: string | null;
   for (let tries = 1; ; tries++) {
     const live = await deps.store.read();
+    const liveId = live && hasLogin(live.auth) ? identityOf(live.auth) : null;
+    if (live && sameIdentity(liveId, target.identity)) {
+      // the target is the live account itself (one account saved under several
+      // names): the live tokens are the newest, and any older saved copy may hold
+      // a refresh token Codex already spent. Keep them live and save them into
+      // every name of that account, the target included.
+      await saveIntoAccount(deps, await deps.vault.list(), live.auth, liveId!);
+      await deps.vault.setActive(toName);
+      return { from: toName, to: toName, alreadyActive: true, runningSessions: [], runningAppServers: [], warnings };
+    }
     owner = await saveOutgoing(deps, live, active, opts.discardLive === true, warnings);
     if (owner?.name === toName) {
       await deps.vault.setActive(toName);
-      return { from: toName, to: toName, alreadyActive: true, runningSessions: [], warnings };
+      return { from: toName, to: toName, alreadyActive: true, runningSessions: [], runningAppServers: [], warnings };
     }
     try {
       written = await deps.store.write(target.auth, live?.text ?? null);
@@ -175,8 +212,7 @@ async function swapLocked(deps: CodexDeps, toName: string, opts: SwapOpts): Prom
       break;
     }
     if (after && owner && sameIdentity(id, owner.identity)) {
-      owner = stamp(deps, owner, after.auth);
-      await deps.vault.save(owner);
+      owner = (await saveIntoAccount(deps, await deps.vault.list(), after.auth, id!)).get(owner.name) ?? owner;
     } else if (after || rewrites >= 2) {
       throw new Error(
         after
@@ -203,7 +239,13 @@ async function swapLocked(deps: CodexDeps, toName: string, opts: SwapOpts): Prom
   } catch {
     /* best effort */
   }
-  return { from: owner?.name ?? null, to: toName, alreadyActive: false, runningSessions, warnings };
+  let runningAppServers: number[] = [];
+  try {
+    runningAppServers = (await deps.detectAppServers?.()) ?? [];
+  } catch {
+    /* best effort */
+  }
+  return { from: owner?.name ?? null, to: toName, alreadyActive: false, runningSessions, runningAppServers, warnings };
 }
 
 /* -------------------------------------------------------------- logout */
@@ -213,20 +255,34 @@ async function swapLocked(deps: CodexDeps, toName: string, opts: SwapOpts): Prom
  *  would end the copy macsub just saved). `codex login` revokes a live login
  *  before signing in (codex-rs/cli/src/login.rs, clear_existing_auth_before_login),
  *  so this has to run first. Then `codex login` signs in another. */
-export async function codexLogout(deps: CodexDeps): Promise<{ savedAs: string | null }> {
+export interface LogoutOpts {
+  /** clear the live login even when it can't be saved (an API key, an unsaved account) */
+  discardLive?: boolean;
+}
+
+export interface CodexLogoutResult {
+  /** the account the live login was saved into (null: none) */
+  savedAs: string | null;
+  /** a live login was removed (false: there was none) */
+  cleared: boolean;
+  warnings: string[];
+}
+
+export async function codexLogout(deps: CodexDeps, opts: LogoutOpts = {}): Promise<CodexLogoutResult> {
   return deps.vault.withLock(async () => {
     const active = await deps.vault.activeAccount();
     for (let tries = 1; ; tries++) {
+      const warnings: string[] = [];
       const live = await deps.store.read();
       if (!live) {
         await deps.vault.setActive(null);
-        return { savedAs: null };
+        return { savedAs: null, cleared: false, warnings };
       }
-      const owner = await saveOutgoing(deps, live, active, false, []);
+      const owner = await saveOutgoing(deps, live, active, opts.discardLive === true, warnings);
       try {
         await deps.store.write(null, live.text);
         await deps.vault.setActive(null);
-        return { savedAs: owner?.name ?? null };
+        return { savedAs: owner?.name ?? null, cleared: true, warnings };
       } catch (e) {
         if (!(e instanceof CodexChangedError) || tries >= MAX_TRIES) throw e;
       }
