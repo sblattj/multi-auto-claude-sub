@@ -442,11 +442,19 @@ export async function watchStatus(o: { env?: NodeJS.ProcessEnv; launchctl?: Laun
   };
 }
 
-/** Last `n` lines of auto.log written by the watcher. */
+/** `watch status --lines`: a non-negative integer, default 10. Throws otherwise. */
+export function parseWatchLines(s: string | undefined): number {
+  if (s === undefined) return 10;
+  if (!/^\d+$/.test(s)) throw new Error(`--lines must be a non-negative integer, got ${JSON.stringify(s)}`);
+  return Number(s);
+}
+
+/** Last `n` lines of auto.log written by the watcher (trigger field "watch"). */
 export async function watchLogTail(env: NodeJS.ProcessEnv, n: number): Promise<string[]> {
+  if (!(n > 0)) return [];
   try {
     const text = await readFile(join(pathsFor(env).macsubHome, "auto.log"), "utf8");
-    return text.split("\n").filter((l) => / watch /.test(l)).slice(-n);
+    return text.split("\n").filter((l) => l.split(" ")[1] === "watch").slice(-n);
   } catch {
     return [];
   }
