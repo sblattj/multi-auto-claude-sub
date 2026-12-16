@@ -27,7 +27,11 @@ export type LinkPageState =
 export const LINK_PAGE_EXPR = `(() => {
   const visible = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
   const shownUp = (el) => { for (let n = el; n; n = n.parentElement) if (n.hidden) return false; return true; };
-  if (!/^\\/magic-link\\/?$/.test(location.pathname)) return { state: "left", where: (location.host + location.pathname).slice(0, 120) };
+  if (!/^\\/magic-link\\/?$/.test(location.pathname)) {
+    if (location.host !== "claude.ai") return { state: "waiting" };
+    if (/^\\/login\\/?$/.test(location.pathname)) return { state: "waiting" };
+    return { state: "left", where: (location.host + location.pathname).slice(0, 120) };
+  }
   const sf = document.querySelector('[data-link-view="second_factor"]');
   if (sf && shownUp(sf)) return { state: "second-factor" };
   const code = document.querySelector("[data-link-code]");

@@ -12,7 +12,7 @@
  */
 import { readFileSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, join } from "node:path";
+import { basename, delimiter, join } from "node:path";
 import type { MagicLinkSource } from "../types.js";
 
 interface TokenFile {
@@ -199,9 +199,17 @@ export function gmailMagicLinkSource(
     async find(email: string, sinceMs: number): Promise<string | null> {
       const results = await Promise.allSettled(files.map((f) => newestIn(f, email, sinceMs)));
       const hits = results.flatMap((r) => (r.status === "fulfilled" && r.value ? [r.value] : []));
-      if (hits.length === 0 && results.every((r) => r.status === "rejected")) {
-        const e = (results[0] as PromiseRejectedResult).reason;
-        throw e instanceof MailError ? e : new MailError("Gmail request failed");
+      if (hits.length === 0) {
+        const failed = results.flatMap((r, i) => (r.status === "rejected" ? [{ file: files[i]!, reason: r.reason }] : []));
+        if (failed.length === results.length) {
+          const e = (results[0] as PromiseRejectedResult).reason;
+          throw e instanceof MailError ? e : new MailError("Gmail request failed");
+        }
+        if (failed.length > 0) {
+          const f = failed[0]!;
+          const why = f.reason instanceof MailError ? f.reason.message : "Gmail request failed";
+          throw new MailError(`${basename(f.file)}: ${why}`);
+        }
       }
       hits.sort((a, b) => b.at - a.at);
       return hits[0]?.url ?? null;
