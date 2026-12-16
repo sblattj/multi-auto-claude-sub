@@ -333,3 +333,31 @@ test("a temporary 429 on a nearly spent account is no reason for on-limit to mov
   assert.deepEqual((await run({ trigger: "limit" })).calls, ["B"]);
   assert.deepEqual((await run({ trigger: "auto" })).calls, ["B"]);
 });
+
+// #51 follow-up: the auto/on-limit path must take its lastSwap record back too
+test("#51 a failed or throwing auto swap leaves the previous lastSwap in place", async (t) => {
+  const { pathsFor } = await import("../src/paths.js");
+  const { limitsFileFor, readLimits, recordLimit, recordSwap } = await import("../src/usage/limits.js");
+  for (const mode of ["failed", "throws"] as const) {
+    const { env } = await home(t);
+    const file = limitsFileFor(pathsFor(env).usageCacheFile);
+    await recordSwap(file, "C", "A", NOW - 10_000); // a real swap C -> A just before
+    const vault = new FakeVault([rec("A"), rec("B")], "A");
+    const f = usageFetch({ "sk-ant-fake-access-A": [90, 7 * DAY], "sk-ant-fake-access-B": [10, DAY] });
+    const impl: typeof swap = async (_v, _a, to) => {
+      if (mode === "throws") throw new Error("keychain boom");
+      return { outcome: "failed-keychain-push", from: "A", to, warnings: [] };
+    };
+    let threw = false;
+    try {
+      const r = await autoBest(vault, new FakeActive(), { trigger: "limit", env, fetchImpl: f.fetch, swapImpl: impl, client: noRefresh, now: () => NOW });
+      assert.notEqual(r.action, "swapped", mode);
+    } catch {
+      threw = true;
+    }
+    if (mode === "failed") assert.equal(threw, false);
+    assert.deepEqual((await readLimits(file)).lastSwap, { from: "C", to: "A", at: NOW - 10_000 }, `${mode}: lastSwap moved by a swap that never happened`);
+    // a session still on C refused now: the limit belongs to C, not A
+    assert.equal(await recordLimit(file, "A", {}, NOW + 1_000), "C", mode);
+  }
+});
