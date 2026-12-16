@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.7.3 - 2026-12-16
+
+- `macsub doctor` names the CDP browser from `$CDP_BROWSER_APP`
+  (`CDP browser (Vivaldi) debug endpoint: ...`) instead of always saying
+  Chrome, and its not-found hint says to start that browser. With the variable
+  unset it says "CDP browser" (fixes #55).
+- The login agent's no-endpoint message names the same browser and says whether
+  `$CDP_BASE` was set but not answering, instead of always "CDP_BASE unset".
+  The result's stage id stays `no-chrome` for callers that match on it.
+- Help, README and SPEC describe any Chromium-based browser, not Chrome only.
+
 ## 0.7.2 - 2026-12-15
 
 - A Keychain secret too long for one `security -i` line (about 3.9 KB) is now
