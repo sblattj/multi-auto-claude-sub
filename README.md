@@ -83,7 +83,8 @@ switching.)
 
 ```
 macsub add <name> [--session-key <sk-ant-…>]   vault the current login (an existing record keeps its web session)
-macsub ls | rm <name> | rename <old> <new>
+macsub ls | rm <name> | rename <old> <new>      rename also moves the recorded limit and cached usage;
+                                                rm of the active account clears it
 macsub current                                  active account + live login email
                                                 (warns when env vars override auth)
 macsub usage [--json]                          weekly usage per account, and the best pick
@@ -220,11 +221,11 @@ Continue, and don't ask again. That last choice stores the move (from account >
 to account) under `approvedAccountMoves` in Claude Code's config, and that pair
 doesn't ask again. The same check runs when you resume a session later.
 
-Between personal gmail accounts (`gmail.com`, `googlemail.com`) macsub approves the
+Between personal gmail accounts (`gmail.com`, `googlemail.com` on a Pro, Max or Free plan) macsub approves the
 move itself: a swap to one of them stores the move into it from every other vaulted
 gmail account, so sessions started under those accounts go on under the new one,
-running or resumed later, with no dialog (#20). Any other pair, a work account for
-example, still asks.
+running or resumed later, with no dialog (#20). Any other pair, a work account or a
+gmail address in a Team or Enterprise org for example, still asks.
 
 So a swap is safe when no other session is running, or when
 every move it makes was approved that way. Both `best --auto` and the watcher
@@ -237,7 +238,8 @@ never opens a browser or prompts, keeps the current account without a request
 when the cached usage (at most `--max-age` old, default 5m) still ranks it best,
 gives up after `--timeout` (default 4s) instead of delaying the launch, keeps the
 current account while other sessions are running unless the move is approved
-(`--live`, default: the watcher's setting, else `approved`), and always exits 0. It prints one line only when it swaps. A zsh/bash wrapper:
+(`--live`, default: the watcher's setting, else `approved`), and exits 0 whatever
+happens once its flags parse (a bad `--live`, `--max-age` or `--timeout` exits 1). It prints one line only when it swaps. A zsh/bash wrapper:
 
 ```sh
 # >>> macsub auto-best >>>
@@ -344,7 +346,7 @@ macsub watch stop              # off: unloads and removes the agent
 ```
 
 `MACSUB_WATCH=off` set when you run `macsub watch start` is copied into the agent
-and skips every run. The agent
+and skips every run; `macsub watch status` then shows `watch: off (MACSUB_WATCH=off)`. The agent
 runs the `node` and `cli.js` it was started with, so after moving macsub to a
 new Node install run `macsub watch start` again. The watcher doesn't replace the
 on-limit hook: without the hook, a spent account is only noticed at the next check.
@@ -423,7 +425,9 @@ Notes:
   `macsub kiro ls`). 0.5.1 fills it in the next time that account's unchanged login
   goes out in a swap, or when `macsub kiro current` runs while it is live. If Kiro
   has already rotated its token, run `macsub kiro add <name> --force` while it is
-  the live login. Vault files are 0600 under `~/.macsub/kiro/`.
+  the live login. If `macsub kiro current` can't confirm an account saved without
+  an email, it warns and exits 2; run `macsub kiro add <name> --force` while that
+  account is live. Vault files are 0600 under `~/.macsub/kiro/`.
   `MACSUB_KIRO_CLI` points at another `kiro-cli` binary. With `MACSUB_KIRO_DB` set,
   that binary must read the same database, since macsub asks it who is logged in.
 - The Kiro IDE keeps its own login (`~/.aws/sso/cache/kiro-auth-token.json`);
@@ -452,7 +456,9 @@ Always run `macsub codex logout` before `codex login`. Both `codex logout` and
 `codex login` revoke the live login with the server first (`codex login` does it
 to clear the old login before signing in), which would leave the copy macsub just
 saved unusable. `macsub codex logout` saves the live login into its account, then
-only deletes `auth.json`, so `codex login` finds nothing to revoke.
+only deletes `auth.json`, so `codex login` finds nothing to revoke. If the live
+login can't be saved (an API key, or an account not added), `macsub codex logout
+--discard-live` removes it without saving.
 
 Where Codex keeps its login (read from the openai/codex source):
 
@@ -482,7 +488,9 @@ Codex makes, and save the new tokens. A refused refresh shows `needs-login`: run
 Running sessions: new `codex` sessions use the swapped account at once. A running
 `codex` keeps its tokens in memory and refuses a login for a different account when
 it next reads `auth.json`, so `macsub codex swap` prints the running sessions' pids;
-quit them and `codex resume` to move them over.
+quit them and `codex resume` to move them over. The Codex desktop app and IDE
+extension run `codex app-server`; swap lists those pids separately: restart the app
+or extension to move them over.
 
 Notes:
 
@@ -543,11 +551,15 @@ stale, macsub marks it and falls through to the browser agent.)
 macsub login work --store-password   # prompts once, stores in macOS Keychain
 ```
 
-macOS only; passwords never live in vault files.
+macOS only; passwords never live in vault files. Only `macsub login` reads the
+stored password, and only the browser agent in its ladder types it. Swaps, `best
+--auto`, the watcher and `on-limit` never use it.
 
 ## Security
 
 - vault files 0600, keychain where available; tokens are redacted from all output
+- passwords and credential JSON go to `security` on stdin, not argv (except a
+  credential too long for one `security -i` line)
 - Claude Code's own lock protocol respected on every write (no clobbered refreshes)
 - the browser agent drives only its own tab, cleans up on every exit path
 

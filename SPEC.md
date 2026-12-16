@@ -30,13 +30,18 @@ Claude Code's own state, which we snapshot/restore:
 $MACSUB_HOME (default ~/.macsub)/
   config.json                 {"activeAccount": "work" | null, "swapMode"?: "toggle" | "best",
                                "watch"?: {enabled, everyMs, live, minDwellMs, lastSwapAt}}; writes merge keys
-  accounts/<slug>.json        AccountRecord (see src/types.ts), mode 0600
+                              under the dir lock `.config.lock/` (stale after 10s)
+  .config.lock/               held only while config.json is read-modified-written
+  accounts/<slug>.json        AccountRecord (see src/types.ts), mode 0600; add and rename
+                              refuse a name whose file already holds another account
+                              (same slug, or the same name ignoring case)
   usage.json                  last usage snapshot per account (no secrets), mode 0600
   limits.json                 limits that were hit and the last swap (§12, no secrets), mode 0600
 ```
 
 Opt-in login password (macOS) stored as Keychain generic password, service
-`macsub-password`, acct attr = account name — never in vault files.
+`macsub-password`, acct attr = account name, never in vault files. `rename` does
+not move it: store it again under the new name (`login <new> --store-password`).
 
 ## 3. Locking protocol (Claude Code's own locks — order matters)
 
@@ -49,7 +54,9 @@ A swap that lands inside CC's refresh window gets clobbered. Acquire, in order:
 
 Release in reverse order. Implementation must be mkdir-based (a competing CC
 process creates the same directory) with a stale lock broken when older than the
-stale window.
+stale window. A breaker first takes a `<lock>.breaking` guard dir and checks
+staleness again under it, so a lock another contender has just retaken is never
+removed.
 
 ## 4. Swap algorithm (`macsub swap <name>`)
 
@@ -65,20 +72,29 @@ stale window.
    outside macsub may not: then save it under the one vaulted record it matches
    (warning), or, when it matches none or several, FAIL
    (`failed-live-account-mismatch`) before any write. It is never saved under the
-   wrong name. A vault copy with other tokens that expire later than the live
+   wrong name. When the active record is a placeholder (added before Claude Code
+   knew its email), a live login that matches exactly one other vaulted record is
+   saved there (warning); otherwise the placeholder takes it. A vault copy with other tokens that expire later than the live
    ones (`login --no-install`) is kept instead of the live credential.
 4. Install target credential:
    - macOS: **delete-all-then-add** keychain item `Claude Code-credentials`
      (`claude auth logout` leaves duplicate items; a plain update can leave
      `security find-generic-password -w` returning the OLD token). Delete in a
      loop until `find-generic-password` fails, then
-     `security add-generic-password -U -s "Claude Code-credentials" -a <user> -w <json>`.
+     add it through `security -i` with the command on stdin, not argv
+     (`add-generic-password -U -s "Claude Code-credentials" -a <user> -X <hex json>`,
+     or a quoted `-w` when the hex line would not fit the 4096-byte `-i` line
+     buffer). Only a blob too long for one line still goes on argv. Reads decode
+     the bare hex `-w` prints for non-ASCII data. The stored login password uses
+     the same stdin path.
      Keychain push failure = swap FAILS (`failed-keychain-push`), restore outgoing credential.
    - else: atomic write of `.credentials.json` (write tmp, chmod 600, rename).
    - Mirror write to the non-authoritative location too (keep the pair in sync).
 5. `mergeOauthAccount(target.oauthAccount)` into live config.
 6. Update `config.json` → `activeAccount = <name>`. When the target is a personal
-   gmail account (`gmail.com` / `googlemail.com`), approve the move into it from
+   gmail account (`gmail.com` / `googlemail.com` whose `oauthAccount.organizationType`
+   is missing or a personal plan: `claude_max`, `claude_pro`, `claude_free`; a gmail
+   address in a Team or Enterprise org is not personal), approve the move into it from
    every other vaulted personal gmail account with both ids known
    (`approvedAccountMoves[from>to] = true`, §13, read-modify-write under the
    config lock), so sessions started under those accounts, running or resumed
@@ -111,12 +127,17 @@ Per account, in order, stop at first success:
     refreshed); only refresh if still needed.
 - **L2 web session** (headless, no browser): if `webSession.sessionKey` exists and
   not `stale`: `GET https://claude.ai/api/account` with cookie
-  `sessionKey=<v>` → `memberships[0].organization.uuid` and confirm email;
+  `sessionKey=<v>` → confirm email, then pick the membership whose organization
+  uuid equals the vaulted `oauthAccount.organizationUuid` (none matches: skip L2,
+  the cookie is not marked stale, go to L3; vaulted uuid unknown:
+  `memberships[0]`). Both claude.ai requests time out after 30 s;
   then PKCE (S256) `POST https://claude.ai/v1/oauth/<org_uuid>/authorize`
   (headers `Origin: https://claude.ai`, `Referer: https://claude.ai`) →
   authorization_code → exchange at `platform.claude.com/v1/oauth/token` → install
   (§4 steps 4–5 under locks). On `session_stale_relogin` error: retry once with
   Claude-Code-only scopes; if it still fails set `webSession.stale = true` → L3.
+  The mark is kept through the L3 login that follows (a new cookie from that login
+  replaces the whole web session).
 - **L3 browser agent** (§6): full OAuth with CDP-driven browser.
 - **L4 manual**: notify + print: run `claude auth login` as that account, then
   `macsub add <name>` to re-capture.
@@ -198,7 +219,9 @@ Attach-only (never launches Chrome). Base URL: `$CDP_BASE` if set, else probe
        login tab (`CdpConnection.useTab`).
      - No matching mail within 120s (`mailWaitMs`) → stage `needs-manual`
        with "no claude.ai sign-in email for this account arrived within Ns
-       (read N Gmail inboxes[; last error: …])".
+       (read N Gmail inboxes[; last error: …])" (also when only some inboxes
+       failed and none had mail; the error then starts with the first failing
+       token file's name, e.g. `dead.json: Gmail request failed (HTTP 401)`).
      - A code that does not take → the 60s `stuck` rule above.
      - Never print or log a code, link, mail body or address; reader errors
        are fixed text.
@@ -206,8 +229,13 @@ Attach-only (never launches Chrome). Base URL: `$CDP_BASE` if set, else probe
      enable one.
 6. Callback handler: on `GET /callback?code=&state=` verify `state`, respond 200
    with a tiny "macsub: login captured — you can close this tab" page, close tab,
-   disable emulation. Exchange code (§5 L1 endpoint,
-   JSON `grant_type:"authorization_code"`, `code_verifier`, `state`), then install under locks.
+   disable emulation. An OAuth error redirect (`?error=...&state=<ours>`) ends the
+   wait with that error; macsub reports it instead of the `--timeout` tip.
+   Exchange code (§5 L1 endpoint,
+   JSON `grant_type:"authorization_code"`, `code_verifier`, `state`), save the
+   tokens to the vault (merged over the stored `claudeAiOauth` extras when the token
+   response names the same account), verify and save the browser's `sessionKey`,
+   then install under locks.
 
 Fill safety (burned recipes from cdp-toolkit): `Input.insertText` delivers to
 whatever is focused — prove focus landed before inserting; verify field value
@@ -222,18 +250,19 @@ macsub usage [--json]               # §11: live usage per account (refreshes ex
 macsub current                      # active account + live oauthAccount email
 macsub swap [name] [--best|--toggle]  # alias: use. No name: swapMode (default toggle). --best / `macsub best`: §11 pick, then §4 + §5
 macsub mode [toggle|best]           # show/set config.json swapMode
-macsub best --auto [--max-age 5m] [--timeout 4s]  # §12: unattended best swap; exit 0 always, one stderr line only on a swap
+macsub best --auto [--max-age 5m] [--timeout 4s]  # §12: unattended best swap; exit 0 always once its flags parse (a bad `--live`, `--max-age` or `--timeout` exits 1), one stderr line only on a swap
 macsub watch start|stop|status|run  # §13: background watcher (launchd agent) with the live-session gate
 macsub on-limit                     # §12: StopFailure hook; stdin JSON, acts on error rate_limit (or no payload), notifies
 macsub statusline                   # §12: cache-only segment; spawns a throttled background refresh
 macsub usage --refresh-cache        # §12: silent cache refresh (no token refreshes); the status line's refresher
-macsub rm <name>
+macsub rm <name>                    # clears activeAccount when <name> was active
 macsub refresh [name]               # L1 only
 macsub login <name> [--store-password] [--force-browser]  # force L2/L3; --store-password saves keychain password for future auto-fills (prompt, never echo); --force-browser skips L2 (not marked stale) and runs L3 in an isolated, cookie-less browser context; --no-install saves the result in the vault only (live credential, oauthAccount and active account unchanged)
 macsub doctor                       # config paths, keychain access, locks present, TLS trust + endpoint reachability, Chrome debug port, per-account token expiries
 ```
 
-Exit codes: 0 ok, 1 failure, 2 warnings-only.
+Exit codes: 0 ok, 1 failure, 2 warnings-only. A swap whose new tokens don't work
+exits 1, even with warnings.
 
 Network: at startup the CLI adds the OS certificate store to Node's default CA
 list (`tls.setDefaultCACertificates`, Node ≥22.19/≥24.5) so TLS-inspecting proxies
@@ -350,7 +379,8 @@ skipped; neither command exits non-zero.
 
 Recorded limits (`src/usage/limits.ts`, `~/.macsub/limits.json`): `until` (account →
 epoch ms it counts as blocked to) and `lastSwap` `{from, to, at}` (automatic and
-manual swaps). `until` = the per-model reset when one is at ≥100%, else now + 1h. Never the weekly reset: the usage
+manual swaps, written just before the swap runs; a failed manual swap puts the
+previous record back, an automatic swap does not). `until` = the per-model reset when one is at ≥100%, else now + 1h. Never the weekly reset: the usage
 numbers show a spent week themselves. A limit reported within 2 min of a swap to the
 active account belongs to the account just left. Read by every ranking caller
 (`usage`, `best`, `autoBest`, `statusline`).
@@ -367,7 +397,10 @@ off macOS.
 another account from the cache, `(<age> old)` past 30 min. When any snapshot is
 missing or older than 10 min, it spawns `usage --refresh-cache` detached, gated
 by the mtime of `~/.macsub/.usage-refresh` (created `wx`, so concurrent status
-lines start one refresher per 10 min; the usage endpoint rate-limits).
+lines start one refresher per 10 min; the usage endpoint rate-limits). When the
+marker is stale, status lines race to create `.usage-refresh.claim-<mtime>` with
+`wx`; only the winner updates the marker and spawns. A claim older than 10 min
+(its owner died before stamping the marker) is dropped.
 
 ## 13. Background watcher (`watch`)
 
@@ -396,11 +429,15 @@ So a swap can't be "new sessions only": every swap reaches running sessions.
   Background, stdout and stderr to `$MACSUB_HOME/watch.out`, environment HOME,
   PATH, MACSUB_HOME, CLAUDE_CONFIG_DIR, MACSUB_WATCH only. Flags not given keep
   their earlier values. Then `launchctl bootout` (ignored) and
-  `bootstrap gui/<uid>`; a bootstrap failure is an error. `--dry-run` prints the
+  `bootstrap gui/<uid>`; a bootstrap failure puts back the earlier plist (or removes
+  it) and the earlier `watch` config, tries once to load the earlier plist again,
+  and is an error. `--dry-run` prints the
   plist and changes nothing. macOS only.
 - `watch stop`: `enabled: false`, bootout, delete the plist.
-- `watch status`: config, plist present, `launchctl print` loaded, last 10 watch
-  lines of auto.log.
+- `watch status`: config, plist present, `launchctl print` loaded, `MACSUB_WATCH=off`
+  from the shell or from the installed plist's environment, and the last `--lines N`
+  (a non-negative integer, default 10) auto.log lines whose trigger field is
+  `watch`.
 - `watch run` (one tick): off when `MACSUB_WATCH=off` or `enabled !== true`
   (skipped). Else `autoBest` with this gate, checked only when the pick differs
   from the current account:
@@ -455,7 +492,8 @@ stdout is read and anything after it ignored, since kiro-cli prints a `Profile:`
 block after the JSON for Identity Center logins, #18), then read the rows. Needs a live
 login with exactly one method. An existing record with other rows is replaced only
 when both identities are known and match, or with `--force`. whoami failing saves
-`identity: null` with a warning (exit 2). Sets active.
+`identity: null` with a warning (exit 2), unless the record exists with identical
+rows, which keeps its saved identity (warning, exit 2). Sets active.
 
 Saving the outgoing login (swap, logout): read live rows. A record with identical
 rows owns them; if that record has `identity: null` (saved by 0.5.0, #18), run
@@ -494,7 +532,9 @@ saved login and cleared again (error on the third), then set active to null. Unl
 
 Bare `swap`: exactly two records, the non-active one. `rm` clears `activeAccount`
 when it names the removed record. `current` exits 2 when the live login's whoami
-email differs from the active record.
+email differs from the active record, or when the active record has no identity
+and its rows aren't live (it can't confirm the account; it suggests `add <active>
+--force`).
 
 ## 15. Codex CLI accounts (`macsub codex`, #19)
 
@@ -525,11 +565,15 @@ An existing record of another identity is replaced only with `--force`. Sets act
 
 Saving the outgoing login (swap, logout): a record with `sameLogin` owns it; else
 the one record with the same identity (several: the active one), and its saved
-copy is replaced with the live one. No owner, no identity, or no ChatGPT login:
+copy is replaced with the live one. The live login is saved into every record with
+that identity, not only the owner. No owner, no identity, or no ChatGPT login:
 refuse with nothing written, unless `--discard-live`.
 
 `swap <name> [--best] [--discard-live]`:
-1. Save the outgoing login. Owner is the target: set active, done (`alreadyActive`).
+1. The live login's identity is the target's (the same account under another
+   name): save the live login into every record of that identity, set active,
+   done (`alreadyActive`, `auth.json` not written). Else save the outgoing login;
+   owner is the target: set active, done.
 2. `write(target.auth, liveTextRead)`; on `CodexChangedError` repeat from 1 (3 tries).
 3. Wait `recheckMs` (1.5 s) and re-read. Equal to what was written: done. The
    target's identity: its own refresh, saved into the target, done. The owner's
@@ -537,12 +581,15 @@ refuse with nothing written, unless `--discard-live`.
    target and recheck (3 rounds, then error with active unchanged). Anyone else or
    a deleted file: error, file left in place, active unchanged.
 4. Set active; list running Codex pids (`ps`, argv0 basename `codex` or node running
-   `@openai/codex/bin/codex.js`, not `login`/`logout`). They keep the old account
-   until restarted: Codex refuses a reloaded login whose account id changed.
+   `@openai/codex/bin/codex.js`, not `login`/`logout`/`app-server`). They keep the old
+   account until restarted: Codex refuses a reloaded login whose account id
+   changed. `app-server` processes (the Codex app, the IDE extension) are listed
+   apart, with advice to restart the app.
 `--best`: rank every account with `rankAccounts`/`pickBest` (§ usage), candidates
 from `toCandidate`.
 
-`logout`: save the outgoing login (no `--discard-live`), then delete `auth.json`
+`logout [--discard-live]`: save the outgoing login (`--discard-live` removes a login
+that can't be saved, with a warning, exit 2), then delete `auth.json`
 over the text read (3 tries), active = null. No revoke: `codex logout` and `codex
 login` both revoke the live login first (`logout_with_revoke`,
 `clear_existing_auth_before_login`), which would end the saved copy.

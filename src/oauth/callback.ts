@@ -31,7 +31,7 @@ export interface CallbackListenerOptions {
 
 const ERROR_HTML =
   '<!doctype html><html><head><meta charset="utf-8"><title>macsub</title></head>' +
-  "<body><p>macsub: claude.ai did not authorize the login — see the terminal for the reason.</p></body></html>";
+  "<body><p>macsub: claude.ai did not authorize the login; see the terminal for the reason.</p></body></html>";
 
 const SUCCESS_HTML =
   '<!doctype html><html><head><meta charset="utf-8"><title>macsub</title></head>' +

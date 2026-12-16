@@ -1,5 +1,79 @@
 # Changelog
 
+## 0.7.0 - 2026-12-15
+
+Fixes from an audit of 0.6.1. Every fix has a test that failed on 0.6.1.
+
+Accounts and the vault
+- `add` and `rename` refuse a name whose file already holds another account
+  (`work 1` and `work-1`, or `Work` and `work`), instead of overwriting it (fixes #21).
+- Account names containing `.tmp` are listed again (fixes #22).
+- `config.json` updates run under a lock, so two writers no longer drop each
+  other's change, including two watch settings changed at once (fixes #23).
+- `rm` of the active account clears the active pointer (fixes #26).
+- `rename` moves the recorded limit, last swap and cached usage to the new name (fixes #39).
+
+Swaps
+- A placeholder active record no longer takes in another saved account's live
+  login; that login is saved into the record it belongs to (fixes #24).
+- Breaking a stale lock takes a guard and checks again, so two macsub processes
+  can't both hold the lock (fixes #25).
+- A gmail address in a Team or Enterprise org is not a personal account: swaps
+  into or out of it keep Claude Code's account dialog. Two personal gmail
+  accounts (Pro, Max or Free) are still pre-approved as in 0.6.1 (fixes #27).
+- The account password and the credential JSON go to `security` on stdin, not
+  on the command line where `ps` shows them, and a failed store no longer prints
+  the password (fixes #49).
+- A swap whose new tokens don't work exits 1, even when other warnings were
+  printed (fixes #50).
+- A failed manual swap puts back the previous last-swap record, so a late limit
+  hook blames the right account (fixes #51).
+- `best --auto` rejects a bad `--live` value instead of using the default (fixes #52).
+- A live credential or stored password with non-ASCII text is read back correctly
+  instead of failing or coming back as hex (fixes #53, #54).
+
+Re-login
+- Both claude.ai web-session requests time out after 30 s, and browser-login
+  tokens are saved before the cookie check (fixes #28).
+- A refresh that lost a race to another writer no longer reports the account as
+  needing a browser login (fixes #29).
+- Web-session and browser re-logins keep `subscriptionType`, `rateLimitTier` and
+  the other stored fields (fixes #30).
+- Refreshing the active account keeps the other keys in the live credential
+  (fixes #31).
+- A web-session re-login uses the account's own organization, not the first
+  membership, and falls back to the browser login when the cookie has none
+  (fixes #32).
+- A web-session cookie marked stale stays marked through the browser login that
+  follows (fixes #33).
+- An OAuth error redirect ends the wait and is reported, instead of the
+  `--timeout` tip (fixes #34).
+- A sign-in-link tab on `about:blank` or the claude.ai login page no longer
+  counts as signed in (fixes #35).
+- When one Gmail inbox fails and the others have no mail, the failing inbox is
+  named (fixes #36).
+
+Watch and status line
+- Concurrent status lines start one usage refresher, not several (fixes #37).
+- A failed `watch start` leaves the watcher as it was before (fixes #38).
+- `watch start --dry-run` shows the saved `--every` interval (fixes #40).
+- `watch status` reports `MACSUB_WATCH=off` set in the installed agent (fixes #41).
+- `watch status` shows only watcher lines, and `--lines 0` shows none (fixes #42).
+
+Codex and Kiro
+- A Codex swap between two names of the same account keeps the newest tokens
+  instead of installing a spent copy (fixes #43).
+- `macsub codex logout --discard-live` removes a live login that can't be saved
+  (fixes #44).
+- A Codex swap lists `codex app-server` processes (the Codex app, IDE extensions)
+  apart, with advice to restart the app instead of `codex resume` (fixes #45).
+- `macsub kiro add` while `whoami` fails keeps the saved email (fixes #46).
+- `macsub kiro current` exits 2 when it can't confirm the live login (fixes #47).
+
+Docs
+- `macsub --help` lists `codex logout` and `kiro logout`, and the README says
+  when the stored password is used (fixes #48).
+
 ## 0.6.1 - 2026-12-15
 
 - A swap between two personal gmail accounts also covers Claude Code sessions that
