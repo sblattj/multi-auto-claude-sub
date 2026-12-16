@@ -7,6 +7,7 @@ import { randomUUID } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import type { AccountRecord, Vault } from "../types.js";
 import { pathsFor } from "../paths.js";
+import { acquireDirLock } from "../swap/locks.js";
 
 /** Atomic write: tmp file (mode `mode`) in the same dir, then rename over the
  *  target. chmod ensures the mode even if the tmp name is reused. */
@@ -155,10 +156,17 @@ export async function readVaultConfig(home: string = pathsFor().macsubHome): Pro
   }
 }
 
-/** read-modify-write: keys not in `patch` are kept */
+/** read-modify-write: keys not in `patch` are kept. Runs under
+ *  <home>/.config.lock so overlapping writers (a watcher tick, a manual swap)
+ *  both keep their keys. Nothing calls this while already holding that lock. */
 export async function updateVaultConfig(patch: VaultConfig, home: string = pathsFor().macsubHome): Promise<void> {
   await mkdir(home, { recursive: true });
   await chmod(home, 0o700);
-  const cur = await readVaultConfig(home);
-  await writeFileAtomic(join(home, "config.json"), JSON.stringify({ ...cur, ...patch }, null, 2) + "\n", 0o600);
+  const lock = await acquireDirLock(join(home, ".config.lock"), { staleMs: 10_000, pollMs: 20 });
+  try {
+    const cur = await readVaultConfig(home);
+    await writeFileAtomic(join(home, "config.json"), JSON.stringify({ ...cur, ...patch }, null, 2) + "\n", 0o600);
+  } finally {
+    await lock.release();
+  }
 }
