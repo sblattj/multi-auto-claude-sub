@@ -81,8 +81,10 @@ export async function codexAdd(deps: CodexDeps, name: string, opts: AddOpts = {}
 /* ---------------------------------------------------- the outgoing login */
 
 /** Work out whose login is live and save it into that account when the saved
- *  copy is older. Refuses (nothing written) when the owner is unknown, unless
- *  discardLive. */
+ *  copy is older. With several names for the live account, the active one is
+ *  the owner; the others keep their older copies, so a swap to one of them is
+ *  handled before this (swapLocked keeps the live tokens). Refuses (nothing
+ *  written) when the owner is unknown, unless discardLive. */
 async function saveOutgoing(deps: CodexDeps, live: LiveAuth | null, active: string | null, discardLive: boolean, warnings: string[]): Promise<CodexRecord | null> {
   if (!live) return null;
   const drop = (why: string): null => {
@@ -148,6 +150,19 @@ async function swapLocked(deps: CodexDeps, toName: string, opts: SwapOpts): Prom
   let written: string | null;
   for (let tries = 1; ; tries++) {
     const live = await deps.store.read();
+    const liveId = live && hasLogin(live.auth) ? identityOf(live.auth) : null;
+    if (live && sameIdentity(liveId, target.identity)) {
+      // the target is the live account itself (one account saved under several
+      // names): the live tokens are the newest, and any older saved copy may hold
+      // a refresh token Codex already spent. Keep them live and save them into
+      // the target and into the active name if it is the same account.
+      for (const name of new Set([toName, active])) {
+        const rec = name ? await deps.vault.get(name) : null;
+        if (rec && sameIdentity(rec.identity, liveId) && !sameLogin(rec.auth, live.auth)) await deps.vault.save(stamp(deps, rec, live.auth));
+      }
+      await deps.vault.setActive(toName);
+      return { from: toName, to: toName, alreadyActive: true, runningSessions: [], warnings };
+    }
     owner = await saveOutgoing(deps, live, active, opts.discardLive === true, warnings);
     if (owner?.name === toName) {
       await deps.vault.setActive(toName);
