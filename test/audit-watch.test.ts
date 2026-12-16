@@ -67,6 +67,25 @@ test("#37 concurrent status lines with a stale marker start exactly one refreshe
   assert.equal(r3.spawns, 0, "fresh marker: no refresher");
 });
 
+test("#37 a claim left by a status line that died before stamping the marker does not block refreshes forever", async (t) => {
+  const dir = await tmp(t, "macsub-audit-sl-");
+  const script = join(dir, "noop.mjs");
+  await writeFile(script, "");
+  const marker = join(dir, ".usage-refresh");
+  await writeFile(marker, "");
+  const now = Date.now();
+  const old = new Date(now - 2 * statusline.STATUSLINE_REFRESH_MS);
+  await utimes(marker, old, old);
+  const m = Math.round((await stat(marker)).mtimeMs);
+  const orphan = join(dir, `.usage-refresh.claim-${m}`);
+  await writeFile(orphan, "");
+  const orphanAt = new Date(now - statusline.STATUSLINE_REFRESH_MS - 1_000);
+  await utimes(orphan, orphanAt, orphanAt);
+  const a = await concurrentRefreshes(marker, [process.execPath, script], now, 1);
+  const b = await concurrentRefreshes(marker, [process.execPath, script], now + 1, 1);
+  assert.equal(a.spawns + b.spawns, 1, "a refresh starts within two renders");
+});
+
 test("#37 control: no marker yet, concurrent status lines start exactly one refresher", async (t) => {
   const dir = await tmp(t, "macsub-audit-sl-");
   const script = join(dir, "noop.mjs");
@@ -100,11 +119,15 @@ test("#38 a failed restart restores the earlier settings and the earlier plist",
   const env = await watchEnv(t);
   await watch.watchStart({ env, program: ["/n", "/cli.js"], everyMs: 20 * 60_000, launchctl: okLaunchctl, uid: 501 });
   const before = await readFile(watch.plistPath(env), "utf8");
-  const failing: Launchctl = async (args) =>
-    args[0] === "bootstrap" ? { code: 5, stdout: "", stderr: "Bootstrap failed\n" } : { code: 0, stdout: "", stderr: "" };
+  const calls: string[][] = [];
+  const failing: Launchctl = async (args) => {
+    calls.push(args);
+    return args[0] === "bootstrap" ? { code: 5, stdout: "", stderr: "Bootstrap failed\n" } : { code: 0, stdout: "", stderr: "" };
+  };
   await assert.rejects(watch.watchStart({ env, program: ["/n", "/cli.js"], everyMs: 40 * 60_000, live: "always", launchctl: failing, uid: 501 }));
   const cfg = await watch.readWatchConfig(env);
   assert.deepEqual([cfg.enabled, cfg.everyMs, cfg.live], [true, 20 * 60_000, undefined]);
+  assert.deepEqual(calls.map((c) => c[0]), ["bootout", "bootstrap", "bootstrap"], "the earlier agent is loaded again");
   assert.equal(await readFile(watch.plistPath(env), "utf8"), before);
 });
 

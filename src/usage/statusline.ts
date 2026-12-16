@@ -111,10 +111,19 @@ async function claimRefreshSlot(markerFile: string, now: number): Promise<boolea
   if (now - mtime < STATUSLINE_REFRESH_MS) return false;
   const prefix = `${basename(markerFile)}.claim-`;
   const claim = `${prefix}${Math.round(mtime)}`;
+  const claimFile = join(dirname(markerFile), claim);
   try {
-    await writeFile(join(dirname(markerFile), claim), "", { mode: 0o600, flag: "wx" });
+    await writeFile(claimFile, "", { mode: 0o600, flag: "wx" });
   } catch {
-    return false; // another status line claimed this window
+    // another status line claimed this window. A claim older than the window
+    // means its owner died before stamping the marker: drop it so a later
+    // status line can claim (not this one, to keep the claim single-winner).
+    try {
+      if (now - (await stat(claimFile)).mtimeMs >= STATUSLINE_REFRESH_MS) await unlink(claimFile);
+    } catch {
+      /* gone already */
+    }
+    return false;
   }
   await utimes(markerFile, new Date(now), new Date(now));
   try {
