@@ -145,6 +145,25 @@ test("#43 control: swap to a different account still installs it", async () => {
   }
 });
 
+test("#43 swapping away from twin names saves the live tokens into both, so a later swap back is not stale", async () => {
+  const s = codexSetup();
+  try {
+    const d = codexDeps(s);
+    putLive(s.authFile, authFor(CB, "b1"));
+    await codexAdd(d, "beta");
+    putLive(s.authFile, authFor(CA, "a1"));
+    await codexAdd(d, "work");
+    await codexAdd(d, "work2"); // active = work2
+    putLive(s.authFile, authFor(CA, "a2")); // Codex rotated: a1 is spent
+    await codexSwap(d, "beta");
+    assert.equal(recRt(await d.vault.get("work")), "fake-refresh-a2", "the twin name gets the outgoing live tokens too");
+    await codexSwap(d, "work");
+    assert.equal(liveRt(s.authFile), "fake-refresh-a2", "swapping back installs the newest tokens, not the spent copy");
+  } finally {
+    rmSync(s.root, { recursive: true, force: true });
+  }
+});
+
 test("#44 codex logout --discard-live clears an API-key login", async () => {
   const s = codexSetup();
   try {
