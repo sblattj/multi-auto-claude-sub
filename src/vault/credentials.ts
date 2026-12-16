@@ -15,6 +15,7 @@ import type { ActiveState, CredentialBlob, OauthAccount } from "../types.js";
 import { pathsFor } from "../paths.js";
 import { writeFileAtomic } from "./store.js";
 import { withConfigLock } from "../swap/locks.js";
+import { prepareAddGenericPassword } from "./keychain.js";
 
 const execFileP = promisify(execFile);
 
@@ -69,7 +70,7 @@ class PlatformActiveState implements ActiveState {
         if (isNotFound(e)) return null;
         throw new Error(`keychain read failed for service "${this.service}" (${errSummary(e)})`);
       }
-      return parseCredentialBlob(stdout.trim());
+      return parseCredentialBlob(fromSecurityW(stdout.trim()));
     }
     let raw: string;
     try {
@@ -84,18 +85,11 @@ class PlatformActiveState implements ActiveState {
   async writeCredential(blob: CredentialBlob): Promise<void> {
     const json = JSON.stringify(blob);
     if (this.plat === "darwin") {
+      // secret on stdin, not argv; checked before the delete
+      const add = prepareAddGenericPassword({ service: this.service, account: userInfo().username, secret: json });
       await this.keychainDeleteAll();
       try {
-        await execFileP("security", [
-          "add-generic-password",
-          "-U",
-          "-s",
-          this.service,
-          "-a",
-          userInfo().username,
-          "-w",
-          json,
-        ]);
+        await add();
       } catch (e) {
         throw new Error(`keychain write failed for service "${this.service}" (${errSummary(e)})`);
       }
@@ -205,6 +199,13 @@ class PlatformActiveState implements ActiveState {
     }
     return JSON.parse(raw) as Record<string, unknown>;
   }
+}
+
+/** `security find-generic-password -w` prints data holding non-ASCII bytes as
+ *  bare hex. A credential blob is JSON (starts with "{"), so all-hex output
+ *  can only be that form. */
+function fromSecurityW(out: string): string {
+  return /^(?:[0-9a-f]{2})+$/i.test(out) ? Buffer.from(out, "hex").toString("utf8") : out;
 }
 
 function parseCredentialBlob(raw: string): CredentialBlob {
