@@ -13,7 +13,7 @@ import type {
   WebSession,
 } from "./types.js";
 import { refreshWithCas, type TokenRefresher } from "./oauth/health.js";
-import { AUTHORIZE_URL, CLIENT_ID, LOGIN_SCOPES, OAuthClient } from "./oauth/client.js";
+import { AUTHORIZE_URL, CLIENT_ID, LOGIN_SCOPES, OAuthClient, OAuthError } from "./oauth/client.js";
 import type { FetchImpl } from "./oauth/client.js";
 import { StaleSessionError, sessionKeyEmail, websessionLogin, type WebSessionOptions } from "./oauth/websession.js";
 import { startCallbackListener } from "./oauth/callback.js";
@@ -252,10 +252,10 @@ async function browserLogin(
   refreshDetail?: string,
 ): Promise<HealthResult> {
   log.step("browser auto-login (background tab, focus emulation)…");
-  const listener = await startCallbackListener();
+  const state = randomState();
+  const listener = await startCallbackListener({ expectedState: state });
   const redirectUri = `http://localhost:${listener.port}/callback`;
   const verifier = generateVerifier();
-  const state = randomState();
   const authorizeUrl = buildAuthorizeUrl({
     redirectUri,
     codeChallenge: challenge(verifier),
@@ -269,7 +269,12 @@ async function browserLogin(
   // No listener timeout: the agent owns the deadline and reports the page it
   // stalled on. A second timer here fired first and hid that detail.
   const done = listener.waitForCode();
-  done.catch(() => {}); // rejects only when closed without a code
+  // rejects when closed without a code, or with an OAuthError when the
+  // authorize page redirected back with an error (access_denied, ...)
+  let refused: OAuthError | undefined;
+  done.catch((err: unknown) => {
+    if (err instanceof OAuthError) refused = err;
+  });
 
   const agent = opts.loginAgent ?? runLoginAgent;
   let result;
@@ -294,7 +299,13 @@ async function browserLogin(
   }
 
   if (!result.success || !result.callback) {
-    if (result.stage === "timeout") {
+    const refusal =
+      refused !== undefined
+        ? `claude.ai refused the login: ${refused.code}${refused.description ? ` (${refused.description})` : ""}`
+        : undefined;
+    if (refusal !== undefined) {
+      notify(refusal); // the real cause; more time would not help
+    } else if (result.stage === "timeout") {
       notify(`tip: allow more time with: macsub login ${accountName} --timeout 10m  (or set MACSUB_LOGIN_TIMEOUT)`);
     }
     notify("automatic login failed — manual fallback:");
@@ -302,7 +313,11 @@ async function browserLogin(
     notify(`  2. run: macsub add ${accountName}   (re-captures the fresh login)`);
     const parts = [
       ...(refreshDetail !== undefined ? [`refresh: ${refreshDetail}`] : []),
-      ...(result.detail !== undefined ? [`browser: ${result.detail}`] : []),
+      ...(refusal !== undefined
+        ? [`browser: ${refusal}`]
+        : result.detail !== undefined
+          ? [`browser: ${result.detail}`]
+          : []),
     ];
     return {
       level: "needs-manual-login",
