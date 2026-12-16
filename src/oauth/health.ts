@@ -47,7 +47,7 @@ export async function refreshWithCas(
   let fresh: CredentialBlob;
   try {
     const claudeAiOauth = await client.refreshTokens(usedRefreshToken, rec.credential.claudeAiOauth);
-    fresh = { claudeAiOauth };
+    fresh = { ...rec.credential, claudeAiOauth };
   } catch (err) {
     return {
       level: hasWebSession ? "needs-web-session" : "needs-browser-login",
