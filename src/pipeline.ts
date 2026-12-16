@@ -2,7 +2,16 @@
  * Health ladder orchestration (SPEC §5): L0 fresh → L1 refresh → L2 web-session
  * → L3 browser agent → L4 manual. Composes the vault/swap, oauth and cdp modules.
  */
-import type { AccountRecord, ActiveState, HealthResult, MagicLinkSource, Vault, WebSession } from "./types.js";
+import type {
+  AccountRecord,
+  ActiveState,
+  ClaudeAiOauth,
+  CredentialBlob,
+  HealthResult,
+  MagicLinkSource,
+  Vault,
+  WebSession,
+} from "./types.js";
 import { refreshWithCas, type TokenRefresher } from "./oauth/health.js";
 import { AUTHORIZE_URL, CLIENT_ID, LOGIN_SCOPES, OAuthClient } from "./oauth/client.js";
 import type { FetchImpl } from "./oauth/client.js";
@@ -75,6 +84,18 @@ export function buildAuthorizeUrl(args: AuthorizeUrlArgs): string {
   });
   if (args.loginHint && args.loginHint.includes("@")) params.set("login_hint", args.loginHint);
   return `${AUTHORIZE_URL}?${params}`;
+}
+
+/**
+ * A re-login (L2/L3) of the SAME account: the new tokens over the previous
+ * credential, keeping the fields Claude Code stored alongside them
+ * (subscriptionType, rateLimitTier, ...) as a refresh does (OAuthClient.refreshTokens).
+ * Token fields and scopes always come from the new grant: old scopes are never
+ * carried onto a login that may have been granted fewer.
+ */
+function mergeReLogin(prev: CredentialBlob, fresh: ClaudeAiOauth): CredentialBlob {
+  const { scopes: _oldScopes, ...extras } = prev.claudeAiOauth;
+  return { ...prev, claudeAiOauth: { ...extras, ...fresh } };
 }
 
 function webSessionOpts(opts: EnsureOptions): WebSessionOptions {
@@ -193,7 +214,12 @@ export async function ensureHealthy(
         opts.fetchImpl,
         webSessionOpts(opts),
       );
-      const updated: AccountRecord = { ...rec, credential, lastRefreshedAt: Date.now() };
+      // websessionLogin checked the cookie's email: same account, keep the extras
+      const updated: AccountRecord = {
+        ...rec,
+        credential: mergeReLogin(rec.credential, credential.claudeAiOauth),
+        lastRefreshedAt: Date.now(),
+      };
       await vault.save(updated);
       if (opts.install !== false && (await isActiveAccount(vault, accountName))) {
         await installFreshCredential(active, updated, opts.env ? { env: opts.env } : {});
@@ -298,9 +324,11 @@ async function browserLogin(
     };
   }
   // The one-time code is spent: save the new tokens before anything else can fail or stall.
+  // Keep the extras only when the token endpoint confirmed this is the same account.
+  const sameAccount = accountEmail !== undefined && accountEmail.toLowerCase() === expected.toLowerCase();
   let updated: AccountRecord = {
     ...rec,
-    credential: { claudeAiOauth: oauth },
+    credential: sameAccount ? mergeReLogin(rec.credential, oauth) : { claudeAiOauth: oauth },
     lastRefreshedAt: Date.now(),
   };
   await vault.save(updated);
