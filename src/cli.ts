@@ -27,88 +27,21 @@ import { collectUsage, readUsageCache, type AccountUsage } from "./usage/collect
 import { pickBest, rankAccounts, type Ranked } from "./usage/rank.js";
 import { explainPick, fmtAge, fmtDetails, fmtReset, fmtWindow } from "./usage/format.js";
 import { autoBest, DEFAULT_AUTO_TIMEOUT_MS, type AutoResult } from "./auto.js";
-import { isPlanLimit, limitsFileFor, readLimits, recordSwap } from "./usage/limits.js";
+import { isPlanLimit, limitsFileFor, readLimits } from "./usage/limits.js";
 import { needsRefresh, renderStatusline, spawnBackgroundRefresh } from "./usage/statusline.js";
 import { parseDuration, resolveLoginTimeoutMs } from "./util/duration.js";
 import { packageVersion } from "./version.js";
 import type { LivePolicy as LivePolicyName } from "./watch.js";
+import { HELP } from "./help.js";
+import { swapExitCode } from "./cli-rules.js";
+import { recordSwapAround } from "./swap/record-swap.js";
+import { storeAccountPassword } from "./vault/keychain.js";
 
 function fmtMinutes(ms: number): string {
   return ms % 3_600_000 === 0 ? `${ms / 3_600_000}h` : `${Math.round(ms / 60_000)}m`;
 }
 
 const execFileP = promisify(execFile);
-
-const HELP = `macsub — switch between multiple Claude Code subscription accounts, with auto-login on swap
-
-Usage:
-  macsub add <name> [--session-key <sk-ant-…>]   vault the CURRENT Claude Code login under <name>
-  macsub ls                                      list vaulted accounts: token expiry + usage
-  macsub usage [--json]                          weekly usage for every account, and which one
-                                                 is best to use right now
-  macsub current                                 show the active account + live login email
-                                                  (warns when env vars override auth)
-  macsub swap [name]     (alias: use)            switch accounts; with no name: the mode's pick
-  macsub swap --best     (alias: best)           switch to the best account by usage (see below)
-  macsub swap --toggle                           with exactly two accounts, switch to the other one
-  macsub mode [toggle|best]                      show or set what a bare \`macsub swap\` does
-                                                 (default toggle)
-  macsub best --auto [--max-age 5m] [--timeout 4s] [--live approved|defer|always]
-                                                 unattended best swap for a \`claude\` launcher:
-                                                 silent unless it swaps, never opens a browser;
-                                                 with other sessions running, follows --live
-                                                 (default: the watcher's setting, else approved)
-  macsub on-limit                                Claude Code StopFailure hook (rate_limit):
-                                                 swap to the best account and notify
-  macsub watch start [--every 10m] [--live approved|defer|always] [--min-dwell 30m] [--dry-run]
-                                                 start a background watcher (launchd agent) that moves
-                                                 to the best account without waiting for a limit
-  macsub watch stop                              stop it and remove the agent (the off switch;
-                                                 MACSUB_WATCH=off also skips every run)
-  macsub watch status [--lines 10]               is it on, its settings, its last decisions
-  macsub watch run [--dry-run]                   one check now (what the agent runs)
-  macsub statusline                              status-line segment from cached usage (no network)
-  macsub rm <name>                               remove an account from the vault
-  macsub rename <old> <new>                      rename a vaulted account
-  macsub refresh [name]                          refresh tokens (L1) for account (default: active)
-  macsub login <name> [--store-password] [--timeout 10m] [--force-browser] [--no-install]
-                                                 force re-login: saved web session, then browser agent
-                                                 (--force-browser: skip the saved session; fresh
-                                                 cookie-less browser context, profile untouched)
-                                                 (--no-install: save the new login in the vault only;
-                                                 the live login and active account stay as they are)
-                                                 (browser wait: --timeout, else $MACSUB_LOGIN_TIMEOUT,
-                                                 else 3m; at least 10m once an email code is asked for)
-  macsub kiro add|ls|current|swap|rm            Kiro CLI accounts: vault and swap them the same way
-                                                 (macsub kiro --help)
-  macsub codex add|ls|current|health|usage|swap|rm
-                                                 Codex CLI (ChatGPT) accounts: vault, check, rank and
-                                                 swap them (macsub codex --help)
-  macsub --version                               print the installed macsub version
-  macsub doctor                                  check config paths, keychain, locks, Chrome debug port,
-                                                  env overrides
-
-Exit codes: 0 ok · 2 warnings only · 1 failure
-
-Best account: weekly allowance is use-it-or-lose-it, so the pick is the usable account
-whose week resets SOONEST. Within 24h of that reset it is used UP: macsub stays until it hits
-a limit. Earlier than that, macsub leaves once under 5% is left.
-E.g. A 97% used, resets in 10h vs B 0% used, resets in 7d → A until it is at its limit, then B.
-A 97% used, resets in 3d vs B 0% used, resets in 7d → B.
-Otherwise a usable account is only left for one whose week resets 6h+ sooner. Either way the
-other account needs 10%+ of its week left.
-A week not started yet counts as 7d away.
-
-Watcher and running sessions: a swap makes running Claude Code sessions stop at their next
-request on "This session belongs to another account". So while any session runs, the
-watcher waits (--live defer), or swaps only once every account's move to the target was
-approved with "Continue, and don't ask again" in Claude Code (--live approved, the default),
-or swaps anyway (--live always; leaving an account that is only nearly spent still needs the
-approval). Log: ~/.macsub/auto.log
-
-Auto-login ladder: valid token → refresh token → saved claude.ai web session (headless)
-→ CDP browser agent in a background tab (needs Chrome with --remote-debugging-port; see
-macsub doctor). Password autofill only when stored via: macsub login <name> --store-password`;
 
 function usage(msg?: string): never {
   if (msg) log.err(msg);
@@ -518,6 +451,8 @@ async function main(): Promise<number> {
       if (wantBest && values.toggle) usage("--best/--auto and --toggle don't mix");
       if (name && (wantBest || values.toggle)) usage("name an account or pass --best/--toggle, not both");
       if (values.auto) {
+        const lf = await import("./live-flag.js");
+        const liveFlag = lf.validateLiveFlag(values.live);
         const r = await autoBest(vault, active, {
           trigger: "auto",
           maxAgeMs: parseDuration(values["max-age"] ?? "5m"),
@@ -525,8 +460,7 @@ async function main(): Promise<number> {
           // other sessions already running would stall on a swap: same policy as the watcher
           gate: async ({ to, recs, early }) => {
             const w = await import("./watch.js");
-            const live = values.live ?? (await w.readWatchConfig()).live ?? w.DEFAULT_LIVE_POLICY;
-            const policy = w.LIVE_POLICIES.includes(live as LivePolicyName) ? (live as LivePolicyName) : w.DEFAULT_LIVE_POLICY;
+            const policy = lf.resolveLivePolicy(liveFlag, liveFlag === undefined ? (await w.readWatchConfig()).live : undefined);
             return w.sessionGate(process.env, policy, { to, recs, early });
           },
         });
@@ -566,8 +500,15 @@ async function main(): Promise<number> {
       } catch {
         /* fall through to the swap */
       }
-      await recordSwap(limitsFileFor(pathsFor().usageCacheFile), await vault.activeAccount(), name, Date.now());
-      const result = await swap(vault, active, name, { detectSessions: detectLiveSessions });
+      const target = name;
+      const result = await recordSwapAround(
+        limitsFileFor(pathsFor().usageCacheFile),
+        await vault.activeAccount(),
+        target,
+        Date.now(),
+        () => swap(vault, active, target, { detectSessions: detectLiveSessions }),
+        (r) => r.outcome.startsWith("failed"),
+      );
       const pidWarnings = result.warnings.filter((w) => w.includes("(pid "));
       const otherWarnings = result.warnings.filter((w) => !w.includes("(pid "));
       if (pidWarnings.length === 1) log.warn(pidWarnings[0]!);
@@ -590,10 +531,10 @@ async function main(): Promise<number> {
       else if (health.level === "refreshed") log.info("tokens refreshed and installed");
       else {
         log.warn(`auto-login did not complete (${health.level})${health.detail ? `: ${health.detail}` : ""}`);
-        return result.warnings.length > 0 ? 2 : 1;
+        return swapExitCode(false, result.warnings.length);
       }
       await printSwapUsage(vault, active, name, pick);
-      return result.warnings.length > 0 ? 2 : 0;
+      return swapExitCode(true, result.warnings.length);
     }
 
     case "rm": {
@@ -657,7 +598,7 @@ async function main(): Promise<number> {
         if (process.platform !== "darwin") usage("--store-password is macOS-only (Keychain)");
         const pw = await promptPassword(name);
         if (pw) {
-          await execFileP("security", ["add-generic-password", "-U", "-s", "macsub-password", "-a", name, "-w", pw]);
+          await storeAccountPassword(name, pw);
           password = pw;
           log.info("password stored in Keychain");
         }
