@@ -8,6 +8,7 @@ import { renameAccount } from "../src/vault/rename.js";
 import { acquireDirLock } from "../src/swap/locks.js";
 import { limitsFileFor, readLimits, recordLimit, recordSwap } from "../src/usage/limits.js";
 import { readUsageCache } from "../src/usage/collect.js";
+import { readWatchConfig, updateWatchConfig } from "../src/watch.js";
 import type { AccountRecord } from "../src/types.js";
 
 function rec(name: string, email = `${name}@example.com`): AccountRecord {
@@ -140,6 +141,25 @@ test("#23 updateVaultConfig waits for the config lock and keeps a locked writer'
   assert.equal(cfg.activeAccount, "b", "activeAccount lost");
   assert.deepEqual(cfg.watch, { lastSwapAt: 5 }, "watch lost");
   assert.equal(cfg.swapMode, "toggle");
+});
+
+test("#23 two watch writers that change different watch keys both keep their change", async (t) => {
+  const home = await tmpHome(t, "watchcfg");
+  const env = { HOME: home, MACSUB_HOME: home };
+  await updateWatchConfig({ everyMs: 600_000 }, env);
+  // Writer 1 (e.g. `watch start`) holds the lock and is mid read-modify-write.
+  const lock = await acquireDirLock(join(home, ".config.lock"), { staleMs: 60_000 });
+  const before = await readVaultConfig(home);
+  // Writer 2 (a watcher tick) starts now.
+  const p = updateWatchConfig({ lastSwapAt: 5 }, env);
+  await sleep(300);
+  await writeFile(
+    join(home, "config.json"),
+    JSON.stringify({ ...before, watch: { ...(before.watch as object), enabled: true } }, null, 2) + "\n",
+  );
+  await lock.release();
+  await p;
+  assert.deepEqual(await readWatchConfig(env), { everyMs: 600_000, enabled: true, lastSwapAt: 5 });
 });
 
 // ---- #26: removing the active account ----
