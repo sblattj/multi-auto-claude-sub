@@ -117,7 +117,9 @@ export async function sessionKeyEmail(
   fetchImpl?: FetchImpl,
   opts: WebSessionOptions = {},
 ): Promise<string> {
-  return (await lookupAccount(sessionKey, fetchImpl, opts.timeoutMs ?? WEB_REQUEST_TIMEOUT_MS)).email;
+  const { orgUuids, email } = await lookupAccount(sessionKey, fetchImpl, opts.timeoutMs ?? WEB_REQUEST_TIMEOUT_MS);
+  pickOrg(orgUuids, undefined); // as before: an answer with no membership is malformed
+  return email;
 }
 
 /**
