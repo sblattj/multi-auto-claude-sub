@@ -160,16 +160,21 @@ export async function readVaultConfig(home: string = pathsFor().macsubHome): Pro
   }
 }
 
-/** read-modify-write: keys not in `patch` are kept. Runs under
+/** read-modify-write: keys not in `patch` are kept. `patch` may be a function
+ *  of the current config (for nested keys such as `watch`). Runs under
  *  <home>/.config.lock so overlapping writers (a watcher tick, a manual swap)
  *  both keep their keys. Nothing calls this while already holding that lock. */
-export async function updateVaultConfig(patch: VaultConfig, home: string = pathsFor().macsubHome): Promise<void> {
+export async function updateVaultConfig(
+  patch: VaultConfig | ((cur: VaultConfig) => VaultConfig),
+  home: string = pathsFor().macsubHome,
+): Promise<void> {
   await mkdir(home, { recursive: true });
   await chmod(home, 0o700);
   const lock = await acquireDirLock(join(home, ".config.lock"), { staleMs: 10_000, pollMs: 20 });
   try {
     const cur = await readVaultConfig(home);
-    await writeFileAtomic(join(home, "config.json"), JSON.stringify({ ...cur, ...patch }, null, 2) + "\n", 0o600);
+    const change = typeof patch === "function" ? patch(cur) : patch;
+    await writeFileAtomic(join(home, "config.json"), JSON.stringify({ ...cur, ...change }, null, 2) + "\n", 0o600);
   } finally {
     await lock.release();
   }
