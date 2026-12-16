@@ -49,6 +49,15 @@ export async function refreshWithCas(
     const claudeAiOauth = await client.refreshTokens(usedRefreshToken, rec.credential.claudeAiOauth);
     fresh = { ...rec.credential, claudeAiOauth };
   } catch (err) {
+    // Another writer may have spent the one-time refresh token and vaulted the rotation:
+    // the account is then healthy, not dead.
+    const cur = await vault.get(accountName);
+    if (cur !== null && cur.credential.claudeAiOauth.refreshToken !== usedRefreshToken) {
+      const seen = assess(cur.credential, now());
+      if (seen.level === "fresh") {
+        return { level: "fresh", credential: cur.credential, detail: "refresh token was rotated by another writer; using the vaulted credential" };
+      }
+    }
     return {
       level: hasWebSession ? "needs-web-session" : "needs-browser-login",
       detail: redact(describeError(err)),
