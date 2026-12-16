@@ -452,7 +452,12 @@ async function main(): Promise<number> {
       if (name && (wantBest || values.toggle)) usage("name an account or pass --best/--toggle, not both");
       if (values.auto) {
         const lf = await import("./live-flag.js");
-        const liveFlag = lf.validateLiveFlag(values.live);
+        let liveFlag: LivePolicyName | undefined;
+        try {
+          liveFlag = lf.validateLiveFlag(values.live);
+        } catch (e) {
+          usage(e instanceof Error ? e.message : String(e));
+        }
         const r = await autoBest(vault, active, {
           trigger: "auto",
           maxAgeMs: parseDuration(values["max-age"] ?? "5m"),
