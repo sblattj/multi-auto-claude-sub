@@ -212,7 +212,7 @@ export async function ensureHealthy(
         rec.webSession.sessionKey,
         rec.oauthAccount.emailAddress,
         opts.fetchImpl,
-        webSessionOpts(opts),
+        { ...webSessionOpts(opts), orgUuid: rec.oauthAccount.organizationUuid },
       );
       // websessionLogin checked the cookie's email: same account, keep the extras
       const updated: AccountRecord = {
