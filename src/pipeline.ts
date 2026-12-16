@@ -2,11 +2,20 @@
  * Health ladder orchestration (SPEC §5): L0 fresh → L1 refresh → L2 web-session
  * → L3 browser agent → L4 manual. Composes the vault/swap, oauth and cdp modules.
  */
-import type { AccountRecord, ActiveState, HealthResult, MagicLinkSource, Vault, WebSession } from "./types.js";
+import type {
+  AccountRecord,
+  ActiveState,
+  ClaudeAiOauth,
+  CredentialBlob,
+  HealthResult,
+  MagicLinkSource,
+  Vault,
+  WebSession,
+} from "./types.js";
 import { refreshWithCas, type TokenRefresher } from "./oauth/health.js";
-import { AUTHORIZE_URL, CLIENT_ID, LOGIN_SCOPES, OAuthClient } from "./oauth/client.js";
+import { AUTHORIZE_URL, CLIENT_ID, LOGIN_SCOPES, OAuthClient, OAuthError } from "./oauth/client.js";
 import type { FetchImpl } from "./oauth/client.js";
-import { StaleSessionError, sessionKeyEmail, websessionLogin } from "./oauth/websession.js";
+import { StaleSessionError, sessionKeyEmail, websessionLogin, type WebSessionOptions } from "./oauth/websession.js";
 import { startCallbackListener } from "./oauth/callback.js";
 import { challenge, generateVerifier, randomState } from "./oauth/pkce.js";
 import { runLoginAgent } from "./cdp/agent.js";
@@ -45,6 +54,8 @@ export interface EnsureOptions {
   install?: boolean;
   /** lock/config path resolution (tests) */
   env?: NodeJS.ProcessEnv;
+  /** per-request timeout for the claude.ai web-session calls (tests); default WEB_REQUEST_TIMEOUT_MS */
+  webSessionTimeoutMs?: number;
   /** L3 agent override (tests) */
   loginAgent?: typeof runLoginAgent;
   /** the sign-in mail reader; default: Gmail via MACSUB_GMAIL_TOKEN_FILE / APINJ_GMAIL_TOKEN_FILE / ~/.google_workspace_mcp/credentials (null = none) */
@@ -73,6 +84,22 @@ export function buildAuthorizeUrl(args: AuthorizeUrlArgs): string {
   });
   if (args.loginHint && args.loginHint.includes("@")) params.set("login_hint", args.loginHint);
   return `${AUTHORIZE_URL}?${params}`;
+}
+
+/**
+ * A re-login (L2/L3) of the SAME account: the new tokens over the previous
+ * credential, keeping the fields Claude Code stored alongside them
+ * (subscriptionType, rateLimitTier, ...) as a refresh does (OAuthClient.refreshTokens).
+ * Token fields and scopes always come from the new grant: old scopes are never
+ * carried onto a login that may have been granted fewer.
+ */
+function mergeReLogin(prev: CredentialBlob, fresh: ClaudeAiOauth): CredentialBlob {
+  const { scopes: _oldScopes, ...extras } = prev.claudeAiOauth;
+  return { ...prev, claudeAiOauth: { ...extras, ...fresh } };
+}
+
+function webSessionOpts(opts: EnsureOptions): WebSessionOptions {
+  return opts.webSessionTimeoutMs !== undefined ? { timeoutMs: opts.webSessionTimeoutMs } : {};
 }
 
 /** true when this account is the one installed in Claude Code's live state */
@@ -150,7 +177,7 @@ export async function ensureHealthy(
   accountName: string,
   opts: EnsureOptions = {},
 ): Promise<HealthResult> {
-  const rec = await vault.get(accountName);
+  let rec = await vault.get(accountName);
   if (rec === null) {
     throw new Error(`macsub: unknown account "${accountName}"`);
   }
@@ -181,8 +208,18 @@ export async function ensureHealthy(
   if (rec.webSession && rec.webSession.stale !== true) {
     try {
       log.step("trying saved claude.ai web session (headless)…");
-      const credential = await websessionLogin(rec.webSession.sessionKey, rec.oauthAccount.emailAddress, opts.fetchImpl);
-      const updated: AccountRecord = { ...rec, credential, lastRefreshedAt: Date.now() };
+      const credential = await websessionLogin(
+        rec.webSession.sessionKey,
+        rec.oauthAccount.emailAddress,
+        opts.fetchImpl,
+        { ...webSessionOpts(opts), orgUuid: rec.oauthAccount.organizationUuid },
+      );
+      // websessionLogin checked the cookie's email: same account, keep the extras
+      const updated: AccountRecord = {
+        ...rec,
+        credential: mergeReLogin(rec.credential, credential.claudeAiOauth),
+        lastRefreshedAt: Date.now(),
+      };
       await vault.save(updated);
       if (opts.install !== false && (await isActiveAccount(vault, accountName))) {
         await installFreshCredential(active, updated, opts.env ? { env: opts.env } : {});
@@ -191,7 +228,9 @@ export async function ensureHealthy(
     } catch (err) {
       if (err instanceof StaleSessionError) {
         log.warn("saved web session is stale — marking and trying the browser agent");
-        await vault.save({ ...rec, webSession: { ...rec.webSession, stale: true } });
+        // the browser login below saves from this record: keep the mark in it
+        rec = { ...rec, webSession: { ...rec.webSession, stale: true } };
+        await vault.save(rec);
       } else {
         log.warn(`web-session login failed: ${describeError(err)}`);
       }
@@ -213,10 +252,10 @@ async function browserLogin(
   refreshDetail?: string,
 ): Promise<HealthResult> {
   log.step("browser auto-login (background tab, focus emulation)…");
-  const listener = await startCallbackListener();
+  const state = randomState();
+  const listener = await startCallbackListener({ expectedState: state });
   const redirectUri = `http://localhost:${listener.port}/callback`;
   const verifier = generateVerifier();
-  const state = randomState();
   const authorizeUrl = buildAuthorizeUrl({
     redirectUri,
     codeChallenge: challenge(verifier),
@@ -230,7 +269,12 @@ async function browserLogin(
   // No listener timeout: the agent owns the deadline and reports the page it
   // stalled on. A second timer here fired first and hid that detail.
   const done = listener.waitForCode();
-  done.catch(() => {}); // rejects only when closed without a code
+  // rejects when closed without a code, or with an OAuthError when the
+  // authorize page redirected back with an error (access_denied, ...)
+  let refused: OAuthError | undefined;
+  done.catch((err: unknown) => {
+    if (err instanceof OAuthError) refused = err;
+  });
 
   const agent = opts.loginAgent ?? runLoginAgent;
   let result;
@@ -255,7 +299,13 @@ async function browserLogin(
   }
 
   if (!result.success || !result.callback) {
-    if (result.stage === "timeout") {
+    const refusal =
+      refused !== undefined
+        ? `claude.ai refused the login: ${refused.code}${refused.description ? ` (${refused.description})` : ""}`
+        : undefined;
+    if (refusal !== undefined) {
+      notify(refusal); // the real cause; more time would not help
+    } else if (result.stage === "timeout") {
       notify(`tip: allow more time with: macsub login ${accountName} --timeout 10m  (or set MACSUB_LOGIN_TIMEOUT)`);
     }
     notify("automatic login failed — manual fallback:");
@@ -263,7 +313,11 @@ async function browserLogin(
     notify(`  2. run: macsub add ${accountName}   (re-captures the fresh login)`);
     const parts = [
       ...(refreshDetail !== undefined ? [`refresh: ${refreshDetail}`] : []),
-      ...(result.detail !== undefined ? [`browser: ${result.detail}`] : []),
+      ...(refusal !== undefined
+        ? [`browser: ${refusal}`]
+        : result.detail !== undefined
+          ? [`browser: ${result.detail}`]
+          : []),
     ];
     return {
       level: "needs-manual-login",
@@ -286,13 +340,23 @@ async function browserLogin(
         `Retry with: macsub login ${accountName} --force-browser`,
     };
   }
-  let webSession: WebSession | undefined;
+  // The one-time code is spent: save the new tokens before anything else can fail or stall.
+  // Keep the extras only when the token endpoint confirmed this is the same account.
+  const sameAccount = accountEmail !== undefined && accountEmail.toLowerCase() === expected.toLowerCase();
+  let updated: AccountRecord = {
+    ...rec,
+    credential: sameAccount ? mergeReLogin(rec.credential, oauth) : { claudeAiOauth: oauth },
+    lastRefreshedAt: Date.now(),
+  };
+  await vault.save(updated);
   if (result.sessionKey) {
     // Never save a cookie that belongs to another account. Reasons below never include the value.
     try {
-      const owner = await sessionKeyEmail(result.sessionKey, opts.fetchImpl);
+      const owner = await sessionKeyEmail(result.sessionKey, opts.fetchImpl, webSessionOpts(opts));
       if (owner.toLowerCase() === rec.oauthAccount.emailAddress.toLowerCase()) {
-        webSession = { sessionKey: result.sessionKey, savedAt: Date.now() };
+        const webSession: WebSession = { sessionKey: result.sessionKey, savedAt: Date.now() };
+        updated = { ...updated, webSession };
+        await vault.save(updated);
         log.step("saved claude.ai web session from the browser login");
       } else {
         log.warn("browser session cookie belongs to a different account — not saved");
@@ -301,13 +365,6 @@ async function browserLogin(
       log.warn(`could not verify the browser session cookie — not saved: ${describeError(err)}`);
     }
   }
-  const updated: AccountRecord = {
-    ...rec,
-    credential: { claudeAiOauth: oauth },
-    lastRefreshedAt: Date.now(),
-    ...(webSession ? { webSession } : {}),
-  };
-  await vault.save(updated);
   if (opts.install !== false && (await isActiveAccount(vault, accountName))) {
     await installFreshCredential(active, updated, opts.env ? { env: opts.env } : {});
   }

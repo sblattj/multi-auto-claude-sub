@@ -355,7 +355,7 @@ function routedFetch(accountEmail: string | Error): FetchImpl {
     if (url === "https://claude.ai/api/account") {
       if (accountEmail instanceof Error) throw accountEmail;
       return new Response(
-        JSON.stringify({ account: { email_address: accountEmail }, memberships: [{ organization: { uuid: "org-1" } }] }),
+        JSON.stringify({ account: { email_address: accountEmail }, memberships: [{ organization: { uuid: "org-beta@example.com" } }] }),
         { status: 200 },
       );
     }

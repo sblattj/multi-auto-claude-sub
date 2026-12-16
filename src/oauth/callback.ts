@@ -1,5 +1,6 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { OAuthError } from "./client.js";
 
 export interface CallbackCapture {
   code: string;
@@ -18,6 +19,19 @@ export class CallbackTimeoutError extends Error {
     this.name = "CallbackTimeoutError";
   }
 }
+
+export interface CallbackListenerOptions {
+  /**
+   * the state sent with the authorize request. An OAuth error redirect
+   * (?error=…&state=…) ends the wait only when its state matches; without
+   * one, any error redirect that carries a state does.
+   */
+  expectedState?: string;
+}
+
+const ERROR_HTML =
+  '<!doctype html><html><head><meta charset="utf-8"><title>macsub</title></head>' +
+  "<body><p>macsub: claude.ai did not authorize the login — see the terminal for the reason.</p></body></html>";
 
 const SUCCESS_HTML =
   '<!doctype html><html><head><meta charset="utf-8"><title>macsub</title></head>' +
@@ -39,7 +53,12 @@ function makeDeferred<T>(): Deferred<T> {
   return { promise, resolve, reject };
 }
 
-export async function startCallbackListener(): Promise<CallbackListener> {
+/**
+ * Waits for the OAuth redirect on 127.0.0.1. `waitForCode` resolves with the
+ * code, or rejects with an OAuthError (code = the redirect's `error`) when the
+ * authorize page redirects back with an error for this login.
+ */
+export async function startCallbackListener(opts: CallbackListenerOptions = {}): Promise<CallbackListener> {
   const captured = makeDeferred<CallbackCapture>();
   const closed = makeDeferred<void>();
   let settled = false;
@@ -70,6 +89,27 @@ export async function startCallbackListener(): Promise<CallbackListener> {
     }
     const code = url.searchParams.get("code") ?? "";
     const state = url.searchParams.get("state") ?? "";
+    const error = url.searchParams.get("error") ?? "";
+    if (error.length > 0) {
+      const ours = state.length > 0 && (opts.expectedState === undefined || state === opts.expectedState);
+      res.statusCode = 400;
+      if (!ours) {
+        res.end("state mismatch");
+        return;
+      }
+      res.setHeader("content-type", "text/html; charset=utf-8");
+      res.end(ERROR_HTML);
+      res.on("finish", () => {
+        server.close();
+        server.closeIdleConnections();
+      });
+      if (!settled) {
+        settled = true;
+        const description = url.searchParams.get("error_description") ?? undefined;
+        captured.reject(new OAuthError(400, error, description));
+      }
+      return;
+    }
     if (code.length === 0 || state.length === 0) {
       res.statusCode = 400;
       res.end("missing code/state");
