@@ -157,11 +157,13 @@ test("#S1 a blob too long for one `security -i` line is never cut: argv fallback
   t.after(() => rm(dir, { recursive: true, force: true }));
   const state = createActiveState({ platform: "darwin", keychainService: TEST_SERVICE, configDir: dir, claudeJsonPath: join(dir, ".claude.json"), env: { HOME: dir } });
   // 3 KB fits a quoted line (not hex): still on stdin
-  const mid = blob("mid", { pad: "q\"\\".repeat(900) });
+  const mid = blob("mid", { pad: `say "hi" \\ there `.repeat(100) });
+  assert.ok(Buffer.byteLength(JSON.stringify(mid)) * 2 > 4000, "too big for a hex line");
   await state.writeCredential(mid);
   const midLines = (await fake.stdin()).split("\n").filter(Boolean);
   assert.equal(midLines.length, 1);
   assert.ok(Buffer.byteLength(midLines[0]!) < 4000, "line stays under the -i buffer");
+  assert.ok(/ -w "/.test(midLines[0]!), "quoted -w form");
   assert.equal(secretFromLine(midLines[0]!), JSON.stringify(mid));
   // 6 KB can't fit any line: the old argv path, never a truncated stdin line
   const big = blob("big", { pad: "x".repeat(6000) });
@@ -192,7 +194,7 @@ test("#S1 keychain round-trip on macsub-test-credentials: quotes, spaces, backsl
   });
   await cleanup();
   const state = createActiveState({ keychainService: TEST_SERVICE, configDir: dir, claudeJsonPath: join(dir, ".claude.json"), env: { HOME: dir }, platform: "darwin" });
-  for (const b of [blob(`a b "c" \\d 'e' $HOME #`), blob("mid", { pad: "q\"\\ ".repeat(700) }), blob("big", { pad: "x".repeat(6000) })]) {
+  for (const b of [blob(`a b "c" \\d 'e' $HOME #`), blob("mid", { pad: `say "hi" \\ there `.repeat(100) }), blob("big", { pad: "x".repeat(6000) })]) {
     await state.writeCredential(b);
     assert.deepEqual(await state.readCredential(), b, `round trip of a ${JSON.stringify(b).length}-byte blob`);
   }
