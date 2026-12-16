@@ -112,7 +112,7 @@ test("#S1 writeCredential never puts the credential JSON on security's argv", as
   const dir = await mkdtemp(join(tmpdir(), "macsub-s1-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const state = createActiveState({ platform: "darwin", keychainService: TEST_SERVICE, configDir: dir, claudeJsonPath: join(dir, ".claude.json"), env: { HOME: dir } });
-  const b = blob(`s1 "quoted" \\ back`);
+  const b = blob("s1secret", { note: `a "quoted" \\ back` });
   await state.writeCredential(b);
   const calls = await fake.argv();
   assert.ok(calls.length >= 2, "security was called");
