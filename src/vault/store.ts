@@ -17,6 +17,12 @@ export async function writeFileAtomic(path: string, data: string, mode: number =
   await rename(tmp, path);
 }
 
+/** True only for the temp names writeFileAtomic creates:
+ *  `.<file>.tmp-<pid>-<uuid>`. An account named "acme.tmpl" is not one. */
+function isAtomicTempName(f: string): boolean {
+  return /^\..+\.tmp-\d+-[0-9a-f-]{36}$/.test(f);
+}
+
 export interface VaultOptions {
   env?: NodeJS.ProcessEnv;
   /** explicit vault home (tests use a tmp dir); default pathsFor(env).macsubHome */
@@ -60,7 +66,7 @@ class FileVault implements Vault {
     }
     const recs: AccountRecord[] = [];
     for (const f of files) {
-      if (!f.endsWith(".json") || f.includes(".tmp")) continue;
+      if (!f.endsWith(".json") || isAtomicTempName(f)) continue;
       try {
         recs.push(JSON.parse(await readFile(join(this.accountsDir, f), "utf8")) as AccountRecord);
       } catch {
