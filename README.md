@@ -98,7 +98,7 @@ macsub watch stop | status [--lines 10] | run [--dry-run]
 macsub statusline                              status-line segment: every account's week from the cache
 macsub refresh [name]
 macsub login <name> [--store-password] [--timeout 10m] [--force-browser] [--no-install]  force the re-login ladder
-macsub doctor                                  paths, keychain, locks, Chrome port, env overrides
+macsub doctor                                  paths, keychain, locks, CDP browser port, env overrides
 macsub kiro add <name> [--force] | ls | current | logout | rm <name>
                                                Kiro CLI accounts (see "Kiro CLI accounts")
 macsub kiro swap [name] [--discard-live]       (alias: use) install another Kiro account; bare = toggle of two
@@ -515,14 +515,19 @@ OS certificate store (macOS Keychain, Windows store) to Node's roots at startup;
 
 ## Browser agent setup
 
-The login agent attaches to Chrome's DevTools endpoint - it never launches a
-browser itself:
+The login agent attaches to the DevTools endpoint of a Chromium-based browser
+(Chrome, Vivaldi, Helium, Brave, Edge) - it never launches a browser itself.
+Name the app in `$CDP_BROWSER_APP` so `macsub doctor` and the agent's messages
+say which browser they mean:
 
 ```sh
-# fully quit Chrome, then:
-open -a "Google Chrome" --args --remote-debugging-port=9222
-macsub doctor      # should print: Chrome debug endpoint: http://127.0.0.1:9222
+export CDP_BROWSER_APP=Vivaldi
+# fully quit it, then:
+open -a "$CDP_BROWSER_APP" --args --remote-debugging-port=9222
+macsub doctor      # should print: CDP browser (Vivaldi) debug endpoint: http://127.0.0.1:9222
 ```
+
+With `$CDP_BROWSER_APP` unset the line reads `CDP browser debug endpoint: ...`.
 
 Any port works (`$CDP_BASE` overrides; common ports are probed). The agent only
 drives a tab it created itself and always closes it and disables focus emulation

@@ -45,7 +45,7 @@ Usage:
                                                  Codex CLI (ChatGPT) accounts: vault, check, rank and
                                                  swap them (macsub codex --help)
   macsub --version                               print the installed macsub version
-  macsub doctor                                  check config paths, keychain, locks, Chrome debug port,
+  macsub doctor                                  check config paths, keychain, locks, CDP browser port,
                                                   env overrides
 
 Exit codes: 0 ok · 2 warnings only · 1 failure
@@ -67,5 +67,5 @@ or swaps anyway (--live always; leaving an account that is only nearly spent sti
 approval). Log: ~/.macsub/auto.log
 
 Auto-login ladder: valid token → refresh token → saved claude.ai web session (headless)
-→ CDP browser agent in a background tab (needs Chrome with --remote-debugging-port; see
-macsub doctor). Password autofill only when stored via: macsub login <name> --store-password`;
+→ CDP browser agent in a background tab (needs a Chromium-based browser, named by
+$CDP_BROWSER_APP, with --remote-debugging-port; see macsub doctor). Password autofill only when stored via: macsub login <name> --store-password`;

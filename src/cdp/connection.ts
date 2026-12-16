@@ -37,6 +37,33 @@ async function fetchJson<T>(base: string, path: string, timeoutMs: number): Prom
   return (await res.json()) as T;
 }
 
+/** The CDP browser's app name from $CDP_BROWSER_APP (e.g. Vivaldi, Helium), or null when unset. */
+export function cdpBrowserApp(env: NodeJS.ProcessEnv = process.env): string | null {
+  const v = env.CDP_BROWSER_APP?.trim();
+  return v ? v : null;
+}
+
+/** "CDP browser (Vivaldi)" when $CDP_BROWSER_APP names one, else "CDP browser". Never "Chrome". */
+export function cdpBrowserLabel(env: NodeJS.ProcessEnv = process.env): string {
+  const app = cdpBrowserApp(env);
+  return app ? `CDP browser (${app})` : "CDP browser";
+}
+
+/** Why discovery found nothing, naming the browser and whether $CDP_BASE was set. */
+export function describeNoEndpoint(env: NodeJS.ProcessEnv = process.env): string {
+  const base = env.CDP_BASE?.trim().replace(/\/+$/, "");
+  const probed = PROBE_PORTS.join(",");
+  return `no ${cdpBrowserLabel(env)} DevTools endpoint (CDP_BASE ${base ? `${base} not answering` : "unset"}; probed 127.0.0.1:${probed})`;
+}
+
+/** How to start the CDP browser with a debug port, for doctor's not-found warning. */
+export function startBrowserHint(env: NodeJS.ProcessEnv = process.env): string {
+  const app = cdpBrowserApp(env);
+  return app
+    ? `start ${app} with --remote-debugging-port`
+    : "start a Chromium-based browser (set $CDP_BROWSER_APP to name it) with --remote-debugging-port";
+}
+
 /** $CDP_BASE when it answers /json/version, else first probing port that does; null if none. */
 export async function discoverBase(): Promise<string | null> {
   const candidates: string[] = [];
@@ -70,7 +97,7 @@ export const NEW_TARGET_SETTLE_MS = 2000;
 type EventHandler = (params: Record<string, unknown>, sessionId?: string) => void;
 
 /**
- * One connection to a Chrome debug endpoint: a single browser-level WebSocket.
+ * One connection to a Chromium browser's debug endpoint: a single browser-level WebSocket.
  * Tabs we open are reached through a flat `Target.attachToTarget` session on
  * that socket (every message carries its sessionId). `send` routes page
  * commands (Runtime/Input/Emulation/Page) to the active session set by newTab,

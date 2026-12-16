@@ -144,9 +144,11 @@ Per account, in order, stop at first success:
 
 ## 6. Browser auto-login agent (L3) - CDP
 
-Attach-only (never launches Chrome). Base URL: `$CDP_BASE` if set, else probe
+Attach-only (never launches a browser). Base URL: `$CDP_BASE` if set, else probe
 `http://127.0.0.1:{9222,9223,9224}` via `GET /json/version` - never assume
-9222 silently; report which port. All Chrome-only.
+9222 silently; report which port. Any Chromium-based browser (CDP only); messages
+name it from `$CDP_BROWSER_APP` ("CDP browser (Vivaldi)"), else "CDP browser",
+never a hard-coded Chrome. The no-endpoint result keeps the stage id `no-chrome`.
 
 1. Bind localhost callback listener on `127.0.0.1:<ephemeral>` FIRST; authorize URL
    is Claude Code's claude.ai (subscription) login, `CLAUDE_AI_AUTHORIZE_URL`:
@@ -258,7 +260,7 @@ macsub usage --refresh-cache        # §12: silent cache refresh (no token refre
 macsub rm <name>                    # clears activeAccount when <name> was active
 macsub refresh [name]               # L1 only
 macsub login <name> [--store-password] [--force-browser]  # force L2/L3; --store-password saves keychain password for future auto-fills (prompt, never echo); --force-browser skips L2 (not marked stale) and runs L3 in an isolated, cookie-less browser context; --no-install saves the result in the vault only (live credential, oauthAccount and active account unchanged)
-macsub doctor                       # config paths, keychain access, locks present, TLS trust + endpoint reachability, Chrome debug port, per-account token expiries
+macsub doctor                       # config paths, keychain access, locks present, TLS trust + endpoint reachability, CDP browser debug port ($CDP_BROWSER_APP), per-account token expiries
 ```
 
 Exit codes: 0 ok, 1 failure, 2 warnings-only. A swap whose new tokens don't work

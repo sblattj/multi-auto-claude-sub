@@ -17,7 +17,7 @@ import { detectLiveSessions } from "./swap/sessions.js";
 import { assess } from "./oauth/health.js";
 import { OAuthClient } from "./oauth/client.js";
 import { ensureHealthy, refreshAccount } from "./pipeline.js";
-import { discoverBase } from "./cdp/connection.js";
+import { cdpBrowserLabel, discoverBase, startBrowserHint } from "./cdp/connection.js";
 import { log } from "./util/log.js";
 import { envOverrideWarnings, envOverrides } from "./util/envwarn.js";
 import { describeError, systemCaStatus, trustSystemCAs, TLS_TRUST_HINT } from "./util/net.js";
@@ -729,8 +729,9 @@ async function main(): Promise<number> {
         }
       }
       const base = await discoverBase();
-      if (base) log.info(`Chrome debug endpoint: ${base} (browser agent ready)`);
-      else log.warn("Chrome debug endpoint: none found - start Chrome with --remote-debugging-port for the login agent ($CDP_BASE overrides)");
+      const browser = cdpBrowserLabel();
+      if (base) log.info(`${browser} debug endpoint: ${base} (browser agent ready)`);
+      else log.warn(`${browser} debug endpoint: none found - ${startBrowserHint()} for the login agent ($CDP_BASE overrides)`);
       const recs = await vault.list();
       if (recs.length > 0) {
         const activeName = await vault.activeAccount();

@@ -12,14 +12,24 @@ function opts(over: Partial<LoginAgentOptions> = {}): LoginAgentOptions {
 
 test("runLoginAgent: no debug endpoint -> stage no-chrome, listener still closed", async () => {
   const { handle, isClosed } = deferredCallback();
-  const res = await runLoginAgent(AUTH_URL, opts(), {
-    discoverBase: async () => null,
-    startCallbackListener: () => handle,
-  });
+  // the message reads CDP_BROWSER_APP and CDP_BASE: run with both unset
+  const saved = { app: process.env.CDP_BROWSER_APP, base: process.env.CDP_BASE };
+  delete process.env.CDP_BROWSER_APP;
+  delete process.env.CDP_BASE;
+  let res;
+  try {
+    res = await runLoginAgent(AUTH_URL, opts(), {
+      discoverBase: async () => null,
+      startCallbackListener: () => handle,
+    });
+  } finally {
+    if (saved.app !== undefined) process.env.CDP_BROWSER_APP = saved.app;
+    if (saved.base !== undefined) process.env.CDP_BASE = saved.base;
+  }
   assert.deepEqual(res, {
     success: false,
     stage: "no-chrome",
-    detail: "no Chrome DevTools endpoint (CDP_BASE unset; probed 127.0.0.1:9222,9223,9224)",
+    detail: "no CDP browser DevTools endpoint (CDP_BASE unset; probed 127.0.0.1:9222,9223,9224)",
   });
   assert.equal(isClosed(), true);
 });

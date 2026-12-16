@@ -7,7 +7,7 @@
  */
 import http from "node:http";
 import type { LoginAgentOptions, LoginAgentResult } from "../types.js";
-import { CdpConnection, discoverBase, evalInPage, type CdpSender } from "./connection.js";
+import { CdpConnection, describeNoEndpoint, discoverBase, evalInPage, type CdpSender } from "./connection.js";
 import {
   CODE_FIELD_EXPR,
   CONTINUE_BUTTON_EXPR,
@@ -463,7 +463,7 @@ export async function runLoginAgent(
         return {
           success: false,
           stage: "no-chrome",
-          detail: "no Chrome DevTools endpoint (CDP_BASE unset; probed 127.0.0.1:9222,9223,9224)",
+          detail: describeNoEndpoint(),
         };
       }
       conn = await CdpConnection.open(base);
