@@ -6,7 +6,7 @@ import type { AccountRecord, ActiveState, HealthResult, MagicLinkSource, Vault, 
 import { refreshWithCas, type TokenRefresher } from "./oauth/health.js";
 import { AUTHORIZE_URL, CLIENT_ID, LOGIN_SCOPES, OAuthClient } from "./oauth/client.js";
 import type { FetchImpl } from "./oauth/client.js";
-import { StaleSessionError, sessionKeyEmail, websessionLogin } from "./oauth/websession.js";
+import { StaleSessionError, sessionKeyEmail, websessionLogin, type WebSessionOptions } from "./oauth/websession.js";
 import { startCallbackListener } from "./oauth/callback.js";
 import { challenge, generateVerifier, randomState } from "./oauth/pkce.js";
 import { runLoginAgent } from "./cdp/agent.js";
@@ -45,6 +45,8 @@ export interface EnsureOptions {
   install?: boolean;
   /** lock/config path resolution (tests) */
   env?: NodeJS.ProcessEnv;
+  /** per-request timeout for the claude.ai web-session calls (tests); default WEB_REQUEST_TIMEOUT_MS */
+  webSessionTimeoutMs?: number;
   /** L3 agent override (tests) */
   loginAgent?: typeof runLoginAgent;
   /** the sign-in mail reader; default: Gmail via MACSUB_GMAIL_TOKEN_FILE / APINJ_GMAIL_TOKEN_FILE / ~/.google_workspace_mcp/credentials (null = none) */
@@ -73,6 +75,10 @@ export function buildAuthorizeUrl(args: AuthorizeUrlArgs): string {
   });
   if (args.loginHint && args.loginHint.includes("@")) params.set("login_hint", args.loginHint);
   return `${AUTHORIZE_URL}?${params}`;
+}
+
+function webSessionOpts(opts: EnsureOptions): WebSessionOptions {
+  return opts.webSessionTimeoutMs !== undefined ? { timeoutMs: opts.webSessionTimeoutMs } : {};
 }
 
 /** true when this account is the one installed in Claude Code's live state */
@@ -181,7 +187,12 @@ export async function ensureHealthy(
   if (rec.webSession && rec.webSession.stale !== true) {
     try {
       log.step("trying saved claude.ai web session (headless)…");
-      const credential = await websessionLogin(rec.webSession.sessionKey, rec.oauthAccount.emailAddress, opts.fetchImpl);
+      const credential = await websessionLogin(
+        rec.webSession.sessionKey,
+        rec.oauthAccount.emailAddress,
+        opts.fetchImpl,
+        webSessionOpts(opts),
+      );
       const updated: AccountRecord = { ...rec, credential, lastRefreshedAt: Date.now() };
       await vault.save(updated);
       if (opts.install !== false && (await isActiveAccount(vault, accountName))) {
@@ -286,13 +297,21 @@ async function browserLogin(
         `Retry with: macsub login ${accountName} --force-browser`,
     };
   }
-  let webSession: WebSession | undefined;
+  // The one-time code is spent: save the new tokens before anything else can fail or stall.
+  let updated: AccountRecord = {
+    ...rec,
+    credential: { claudeAiOauth: oauth },
+    lastRefreshedAt: Date.now(),
+  };
+  await vault.save(updated);
   if (result.sessionKey) {
     // Never save a cookie that belongs to another account. Reasons below never include the value.
     try {
-      const owner = await sessionKeyEmail(result.sessionKey, opts.fetchImpl);
+      const owner = await sessionKeyEmail(result.sessionKey, opts.fetchImpl, webSessionOpts(opts));
       if (owner.toLowerCase() === rec.oauthAccount.emailAddress.toLowerCase()) {
-        webSession = { sessionKey: result.sessionKey, savedAt: Date.now() };
+        const webSession: WebSession = { sessionKey: result.sessionKey, savedAt: Date.now() };
+        updated = { ...updated, webSession };
+        await vault.save(updated);
         log.step("saved claude.ai web session from the browser login");
       } else {
         log.warn("browser session cookie belongs to a different account — not saved");
@@ -301,13 +320,6 @@ async function browserLogin(
       log.warn(`could not verify the browser session cookie — not saved: ${describeError(err)}`);
     }
   }
-  const updated: AccountRecord = {
-    ...rec,
-    credential: { claudeAiOauth: oauth },
-    lastRefreshedAt: Date.now(),
-    ...(webSession ? { webSession } : {}),
-  };
-  await vault.save(updated);
   if (opts.install !== false && (await isActiveAccount(vault, accountName))) {
     await installFreshCredential(active, updated, opts.env ? { env: opts.env } : {});
   }

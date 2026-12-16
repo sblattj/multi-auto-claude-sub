@@ -10,6 +10,13 @@ const FALLBACK_SCOPES = "user:inference";
 const USER_AGENT =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const STALE_CODE = "session_stale_relogin";
+/** Per-request cap for the claude.ai calls (the token endpoint has its own). */
+export const WEB_REQUEST_TIMEOUT_MS = 30_000;
+
+export interface WebSessionOptions {
+  /** per-request timeout for the claude.ai calls; default WEB_REQUEST_TIMEOUT_MS */
+  timeoutMs?: number;
+}
 
 /** claude.ai rejected the sessionKey as too stale for OAuth elevation; caller
  * must set webSession.stale = true and fall through to L3. */
@@ -53,11 +60,16 @@ function extractOrgAndEmail(json: unknown): { orgUuid: string; email: string } {
   return { orgUuid, email };
 }
 
-async function lookupAccount(sessionKey: string, fetchImpl?: FetchImpl): Promise<{ orgUuid: string; email: string }> {
+async function lookupAccount(
+  sessionKey: string,
+  fetchImpl: FetchImpl | undefined,
+  timeoutMs: number,
+): Promise<{ orgUuid: string; email: string }> {
   const fetch: FetchImpl = fetchImpl ?? ((url, init) => globalThis.fetch(url, init));
   const accountRes = await fetch(ACCOUNT_URL, {
     method: "GET",
     headers: { accept: "application/json", cookie: `sessionKey=${sessionKey}`, "user-agent": USER_AGENT },
+    signal: AbortSignal.timeout(timeoutMs),
   });
   const accountBody = await accountRes.text();
   if (!accountRes.ok) {
@@ -67,8 +79,12 @@ async function lookupAccount(sessionKey: string, fetchImpl?: FetchImpl): Promise
 }
 
 /** The email address a claude.ai sessionKey belongs to (GET /api/account). Throws on any failure. */
-export async function sessionKeyEmail(sessionKey: string, fetchImpl?: FetchImpl): Promise<string> {
-  return (await lookupAccount(sessionKey, fetchImpl)).email;
+export async function sessionKeyEmail(
+  sessionKey: string,
+  fetchImpl?: FetchImpl,
+  opts: WebSessionOptions = {},
+): Promise<string> {
+  return (await lookupAccount(sessionKey, fetchImpl, opts.timeoutMs ?? WEB_REQUEST_TIMEOUT_MS)).email;
 }
 
 /**
@@ -81,11 +97,13 @@ export async function websessionLogin(
   sessionKey: string,
   expectedEmail: string,
   fetchImpl?: FetchImpl,
+  opts: WebSessionOptions = {},
 ): Promise<CredentialBlob> {
   const fetch: FetchImpl = fetchImpl ?? ((url, init) => globalThis.fetch(url, init));
   const cookie = `sessionKey=${sessionKey}`;
+  const timeoutMs = opts.timeoutMs ?? WEB_REQUEST_TIMEOUT_MS;
 
-  const { orgUuid, email } = await lookupAccount(sessionKey, fetchImpl);
+  const { orgUuid, email } = await lookupAccount(sessionKey, fetchImpl, timeoutMs);
   if (email.toLowerCase() !== expectedEmail.toLowerCase()) {
     throw new EmailMismatchError(expectedEmail, email);
   }
@@ -112,6 +130,7 @@ export async function websessionLogin(
         redirect_uri: REDIRECT_URI,
         state,
       }),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     const text = await res.text();
     const json = safeJson(text);
