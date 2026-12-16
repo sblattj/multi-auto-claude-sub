@@ -352,8 +352,13 @@ function domain(uid: number | undefined): string {
 
 export async function watchStart(o: InstallOptions): Promise<{ plist: string; cfg: WatchConfig }> {
   const env = o.env ?? process.env;
+  const home = pathsFor(env).macsubHome;
   // flags not given keep what an earlier `watch start` set
   const everyMs = Math.max(MIN_WATCH_EVERY_MS, o.everyMs ?? (await readWatchConfig(env)).everyMs ?? DEFAULT_WATCH_EVERY_MS);
+  const path = plistPath(env);
+  // what to put back if launchd refuses the agent
+  const prevWatch = (await readVaultConfig(home)).watch;
+  const prevPlist = await readFile(path, "utf8").catch(() => null);
   const cfg = await updateWatchConfig(
     {
       enabled: true,
@@ -363,14 +368,19 @@ export async function watchStart(o: InstallOptions): Promise<{ plist: string; cf
     },
     env,
   );
-  const path = plistPath(env);
   await mkdir(launchAgentsDir(env), { recursive: true });
-  await mkdir(pathsFor(env).macsubHome, { recursive: true });
+  await mkdir(home, { recursive: true });
   await writeFile(path, renderPlist({ program: [...o.program, "watch", "run"], everyMs, env }), { mode: 0o644 });
   const lc = o.launchctl ?? realLaunchctl;
   await lc(["bootout", `${domain(o.uid)}/${WATCH_LABEL}`]); // not loaded yet is fine
   const r = await lc(["bootstrap", domain(o.uid), path]);
-  if (r.code !== 0) throw new Error(`launchctl bootstrap failed (${r.code}): ${r.stderr.trim()}`);
+  if (r.code !== 0) {
+    // undo: launchd would otherwise load the new plist at the next login
+    if (prevPlist === null) await rm(path, { force: true }).catch(() => {});
+    else await writeFile(path, prevPlist, { mode: 0o644 }).catch(() => {});
+    await updateVaultConfig({ watch: prevWatch }, home).catch(() => {});
+    throw new Error(`launchctl bootstrap failed (${r.code}): ${r.stderr.trim()}`);
+  }
   return { plist: path, cfg };
 }
 
