@@ -265,7 +265,7 @@ test("#S6 a stored password with non-ASCII text reads back as itself, not as hex
   assert.equal(await readStoredPassword("me", TEST_SERVICE), "pässword");
 });
 
-test("#S6 hex-looking and quoted passwords read back unchanged", async (t) => {
+test("#S6 hex-looking and quoted passwords read back unchanged (guard)", async (t) => {
   if (process.platform !== "darwin") return t.skip("readStoredPassword is macOS-only");
   const fake = await fakeSecurity(t);
   for (const pw of ["cafe1234", `a "q" \\ b`, "plain pass"]) {
