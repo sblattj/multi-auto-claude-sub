@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.8.1 - 2026-12-17
+
+- **A swap now says which live sessions it can't move** (fixes #57). A Claude
+  Code session started with `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_API_KEY` or
+  `CLAUDE_CODE_OAUTH_TOKEN` in its environment signs in with that before the
+  keychain, so no swap reaches it; 0.8.0 still logged a clean `swapped`. Now
+  `swap` reads each live session's environment (variable names only) and lists
+  such pids as not moved: a warning per pid, `notMoved` on the result, outcome
+  `swapped-with-warnings`. `best --auto` and the watcher add "N live sessions
+  not moved (env VAR): pids ..." to the `auto.log` line, `watch status --json`
+  gains `pinnedSessions`, and `doctor` warns about them.
+
 ## 0.8.0 - 2026-12-17
 
 - **The leave-at line moves to 98% and is configurable** (fixes #56). An account
