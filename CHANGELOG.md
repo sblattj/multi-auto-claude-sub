@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.8.0 - 2026-12-17
+
+- **The leave-at line moves to 98% and is configurable** (fixes #56). An account
+  is now left once 98% of its week is used, whatever its reset time; 0.7.x left
+  at 95% only when the reset was more than 24h away and otherwise ran into the
+  limit. `macsub watch start --leave-at N` (91 to 100) sets it; `usage`, `best`,
+  `best --auto`, the watcher and the status line all use it. `usage --json`
+  shows it as `leaveAt`.
+- **`--leave-via fleet`**: an outside coordinator (an agent fleet) moves
+  sessions off an account that still works. The watcher and `best --auto` then
+  log such moves as deferred; macsub still leaves an account at its limit.
+  Optional `--leave-hook /abs/path` is started with `<from> <to> <usedPct>` when
+  the line is reached (detached, 30s cap, never on a dry run).
+- `macsub watch status --json` for tools that check the watcher's settings
+  (`on`, `leaveVia`, `leaveAt`, ...); `watch status` and `watch start` print the
+  leave-at line and who moves.
+
 ## 0.7.3 - 2026-12-16
 
 - `macsub doctor` names the CDP browser from `$CDP_BROWSER_APP`
