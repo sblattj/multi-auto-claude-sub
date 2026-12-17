@@ -20,9 +20,16 @@
  *   always:  swap anyway (running sessions will ask), except to leave an account
  *            early that still works: that needs approval as above
  * The on-limit hook has no such gate: the session that hit the limit has stopped.
+ *
+ * Leave-at and an outside coordinator (#56): an account is left early once
+ * `leaveAt` % of its week is used (default 98). With `leaveVia: "fleet"` a tool
+ * that runs many sessions (an agent fleet) moves them itself: the watcher and
+ * `best --auto` never move off an account that still works, they log the move
+ * as deferred and, for a leave-at move, start `leaveHook` if one is set. An
+ * account at its limit is still left by macsub: its sessions already stopped.
  */
-import { execFile } from "node:child_process";
-import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { execFile, spawn } from "node:child_process";
+import { appendFile, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import type { AccountRecord, ActiveState, OauthAccount, Vault } from "./types.js";
@@ -30,6 +37,7 @@ import { autoBest, type AutoOptions, type AutoResult } from "./auto.js";
 import { pathsFor } from "./paths.js";
 import { readVaultConfig, updateVaultConfig } from "./vault/store.js";
 import { moveKey } from "./swap/moves.js";
+import { resolveLeaveAt } from "./usage/rank.js";
 
 export { loginKey, moveKey } from "./swap/moves.js";
 
@@ -44,6 +52,14 @@ export const DEFAULT_MIN_DWELL_MS = 30 * 60_000;
 export const WATCH_TIMEOUT_MS = 8_000;
 export const WATCH_LABEL = "io.github.sblattj.macsub.watch";
 
+/** who moves the login off an account that still works: macsub itself, or an
+ *  outside coordinator such as an agent fleet (#56) */
+export type LeaveVia = "macsub" | "fleet";
+export const LEAVE_VIAS: readonly LeaveVia[] = ["macsub", "fleet"];
+export const DEFAULT_LEAVE_VIA: LeaveVia = "macsub";
+/** a leave hook still running after this is killed */
+export const LEAVE_HOOK_TIMEOUT_MS = 30_000;
+
 export interface WatchConfig {
   enabled?: boolean;
   everyMs?: number;
@@ -51,6 +67,56 @@ export interface WatchConfig {
   minDwellMs?: number;
   /** epoch ms of the watcher's last swap (dwell bound) */
   lastSwapAt?: number;
+  /** % of the week used at which an account is left early (default 98) */
+  leaveAt?: number;
+  /** "fleet": never move off an account that still works; an outside coordinator does */
+  leaveVia?: LeaveVia;
+  /** absolute path, started as `<hook> <from> <to> <usedPct>` when leaveVia is fleet and
+   *  the current account reached leaveAt; undefined clears it */
+  leaveHook?: string | undefined;
+}
+
+export function resolveLeaveVia(v: unknown): LeaveVia {
+  return LEAVE_VIAS.includes(v as LeaveVia) ? (v as LeaveVia) : DEFAULT_LEAVE_VIA;
+}
+
+/** With leaveVia fleet, why macsub does not make this move itself; null when it may. */
+export function fleetDeferReason(leaveVia: LeaveVia, leavingBlocked: boolean): string | null {
+  return leaveVia === "fleet" && !leavingBlocked ? "the fleet runs this move (leave-via fleet)" : null;
+}
+
+/** Start the leave hook and return at once (it is not awaited under the swap lock).
+ *  Killed after LEAVE_HOOK_TIMEOUT_MS; a failure is logged, never thrown. */
+export function startLeaveHook(
+  hook: string,
+  move: { from: string; to: string; pct: number },
+  env: NodeJS.ProcessEnv,
+  now: () => number = Date.now,
+): void {
+  const log = (what: string) =>
+    appendFile(
+      join(pathsFor(env).macsubHome, "auto.log"),
+      `${new Date(now()).toISOString()} watch hook ${move.from}->${move.to} ${what}\n`,
+      { mode: 0o600 },
+    ).catch(() => {});
+  try {
+    const child = spawn(hook, [move.from, move.to, String(move.pct)], {
+      stdio: "ignore",
+      timeout: LEAVE_HOOK_TIMEOUT_MS,
+      env: {
+        ...env,
+        MACSUB_LEAVE_FROM: move.from,
+        MACSUB_LEAVE_TO: move.to,
+        MACSUB_LEAVE_PCT: String(move.pct),
+      },
+    });
+    child.on("error", (e) => void log(`failed to start: ${e.message}`));
+    child.on("exit", (code, signal) => {
+      if (code !== 0) void log(signal ? `killed (${signal})` : `exit ${code}`);
+    });
+  } catch (e) {
+    void log(`failed to start: ${e instanceof Error ? e.message : String(e)}`);
+  }
 }
 
 export async function readWatchConfig(env: NodeJS.ProcessEnv = process.env): Promise<WatchConfig> {
@@ -217,13 +283,22 @@ export async function watchTick(vault: Vault, active: ActiveState, opts: TickOpt
   }
   const cfg = await readWatchConfig(env);
   const policy = cfg.live ?? DEFAULT_LIVE_POLICY;
+  const leaveVia = resolveLeaveVia(cfg.leaveVia);
   const r = await autoBest(vault, active, {
     trigger: "watch",
     timeoutMs: WATCH_TIMEOUT_MS,
     env,
     now,
+    leaveAt: resolveLeaveAt(cfg.leaveAt),
     ...opts.auto,
-    gate: async ({ to, recs, leavingBlocked, early }) => {
+    gate: async ({ from, to, recs, leavingBlocked, early, fromPct }) => {
+      const fleet = fleetDeferReason(leaveVia, leavingBlocked);
+      if (fleet !== null) {
+        if (early && cfg.leaveHook && !opts.dryRun && from !== null && fromPct !== undefined) {
+          startLeaveHook(cfg.leaveHook, { from, to, pct: fromPct }, env, now);
+        }
+        return fleet;
+      }
       const why = watchGate({
         policy,
         live: await scanLiveSessions(env, opts.alive),
@@ -334,6 +409,10 @@ export interface InstallOptions {
   everyMs?: number;
   live?: LivePolicy;
   minDwellMs?: number;
+  leaveAt?: number;
+  leaveVia?: LeaveVia;
+  /** an absolute path; "" clears it */
+  leaveHook?: string;
   launchctl?: Launchctl;
   uid?: number;
 }
@@ -347,6 +426,9 @@ export interface WatchStatus {
   live: LivePolicy;
   minDwellMs: number;
   lastSwapAt?: number;
+  leaveAt: number;
+  leaveVia: LeaveVia;
+  leaveHook?: string;
   log: string;
   /** MACSUB_WATCH=off in this shell, or in the installed agent's environment */
   envOff: boolean;
@@ -386,6 +468,9 @@ export async function watchStart(o: InstallOptions): Promise<{ plist: string; cf
       everyMs,
       ...(o.live ? { live: o.live } : {}),
       ...(o.minDwellMs !== undefined ? { minDwellMs: o.minDwellMs } : {}),
+      ...(o.leaveAt !== undefined ? { leaveAt: o.leaveAt } : {}),
+      ...(o.leaveVia !== undefined ? { leaveVia: o.leaveVia } : {}),
+      ...(o.leaveHook !== undefined ? { leaveHook: o.leaveHook === "" ? undefined : o.leaveHook } : {}),
     },
     env,
   );
@@ -443,6 +528,9 @@ export async function watchStatus(o: { env?: NodeJS.ProcessEnv; launchctl?: Laun
     live: cfg.live ?? DEFAULT_LIVE_POLICY,
     minDwellMs: cfg.minDwellMs ?? DEFAULT_MIN_DWELL_MS,
     ...(cfg.lastSwapAt !== undefined ? { lastSwapAt: cfg.lastSwapAt } : {}),
+    leaveAt: resolveLeaveAt(cfg.leaveAt),
+    leaveVia: resolveLeaveVia(cfg.leaveVia),
+    ...(cfg.leaveHook ? { leaveHook: cfg.leaveHook } : {}),
     log: join(pathsFor(env).macsubHome, "auto.log"),
     envOff: (env.MACSUB_WATCH ?? "").toLowerCase() === "off" || agentEnvOff,
     agentEnvOff,

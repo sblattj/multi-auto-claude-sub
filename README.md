@@ -175,10 +175,10 @@ percentage; readings marked `*` come from the last cached snapshot
 (`~/.macsub/usage.json`) because the account's access token had expired.
 
 Weekly allowance is use-it-or-lose-it, so **best** is the usable account whose
-week resets **soonest**. In the last 24 hours before that reset macsub uses it
-**up**: it stays there until the account is at a limit, however little is left.
-Earlier than that it leaves once under 5% of the week is left, if another account has
-at least 10% left, so running sessions can move before they hit the limit.
+week resets **soonest**. macsub uses it up to the **leave-at** line, 98% of the
+week used by default (`macsub watch start --leave-at 91..100`), then leaves it,
+whatever its reset time, if another account has at least 10% left, so running
+sessions move before they hit the limit instead of stopping at it.
 A week that hasn't started yet counts as 7 days away.
 
 Worked example (made-up accounts, alpha is the current one):
@@ -186,9 +186,9 @@ Worked example (made-up accounts, alpha is the current one):
 | alpha | beta | pick |
 |---|---|---|
 | 84% of the week used, resets in 3d | 0%, resets in 6d 21h | **alpha**: its 16% is gone in 3 days if unused |
-| 97% used, resets in 10h | 0%, resets in 6d 21h | **alpha**: 3% is still worth using up |
-| 97% used, resets in 3d | 0%, resets in 6d 21h | **beta**: moving now is smoother than stopping at the limit |
-| 97% used, resets in 3d | 92% used, resets in 6d 21h | **alpha**: beta has too little left to be worth a swap |
+| 97% used, resets in 10h | 0%, resets in 6d 21h | **alpha**: under the 98% line, still worth using up |
+| 98% used, resets in 10h | 0%, resets in 6d 21h | **beta**: moving now is smoother than stopping at the limit |
+| 98% used, resets in 3d | 92% used, resets in 6d 21h | **alpha**: beta has too little left to be worth a swap |
 | 100% of the week used | 0%, resets in 6d 21h | **beta** |
 
 (Claude plans no longer have a 5-hour limit, so macsub doesn't look at one.)
@@ -260,7 +260,7 @@ claude() {
 ends on an API error; `macsub on-limit` reads the hook payload, acts only on
 `rate_limit`, swaps to the best account and posts a desktop notification (macOS)
 saying where it went and to resume with `claude --continue`. An account can still
-reach its limit (in its last 24 hours, or when an early move had to wait), so set
+reach its limit (when an early move had to wait, or a fleet left it too late), so set
 this hook up if you use any of the automation here. A temporary 429 on an account
 that is only nearly spent doesn't make it move. In `~/.claude/settings.json`:
 
@@ -320,8 +320,8 @@ output to your status line script, or use it as the whole status line:
 **In the background: `macsub watch`.** `macsub watch start` installs a launchd
 agent (`~/Library/LaunchAgents/io.github.sblattj.macsub.watch.plist`) that runs
 `macsub watch run` every 10 minutes (`--every`, at least 2m) and moves to the best
-account: to one whose week now resets sooner, off one with under 5% left more than
-24 hours before its reset, or off one that is at its limit.
+account: to one whose week now resets sooner, off one at the leave-at line (98% of
+the week used by default, `--leave-at`), or off one that is at its limit.
 While Claude Code sessions are running
 (`~/.claude/sessions/<pid>.json` with a live pid) it follows `--live`:
 
@@ -336,6 +336,20 @@ It also waits if it can't read the sessions folder, and after a swap it makes no
 other swap for 30 minutes (`--min-dwell`), unless the current account is at a
 limit and the pick isn't. Each run reads usage for at most 8s,
 never opens a browser, and only refreshes the target's token (never a login).
+
+**Letting a fleet move the sessions: `--leave-via fleet`.** A tool that runs many
+Claude Code sessions together (an agent fleet) may want to move them off an
+account itself, in order, at the leave-at line. `macsub watch start --leave-via
+fleet` makes the watcher and `macsub best --auto` stand back: they never move off
+an account that still works and log the move as `deferred ... (leave-via fleet)`.
+macsub still leaves an account that is at its limit (its sessions already
+stopped), and `macsub swap <name>` works as always, so the fleet swaps by name.
+`--leave-hook /abs/path` (optional, `none` clears it) starts
+`<hook> <from> <to> <usedPct>` (also as `MACSUB_LEAVE_FROM`, `MACSUB_LEAVE_TO`,
+`MACSUB_LEAVE_PCT`) each run while the current account is past the line, detached
+and killed after 30s; a failure is only logged. A dry run never starts it.
+`macsub watch status --json` prints the settings for such a tool to check:
+`on`, `leaveVia`, `leaveAt`, `leaveHook`, `live`, `everyMs` and the rest.
 
 ```sh
 macsub watch start --dry-run   # print the agent it would install, change nothing

@@ -24,6 +24,8 @@ export interface StatuslineInput {
   limits?: Record<string, number>;
   now: number;
   color: boolean;
+  /** the watcher's leave-at line (default 98) */
+  leaveAt?: number;
 }
 
 const ANSI = {
@@ -68,6 +70,7 @@ export function renderStatusline(inp: StatuslineInput): string {
       ...(inp.limits?.[name] !== undefined ? { limitedUntil: inp.limits[name] } : {}),
     })),
     inp.now,
+    inp.leaveAt !== undefined ? { leaveAt: inp.leaveAt } : {},
   );
   const best = pickBest(ranked, inp.activeName);
   if (best && best.name !== inp.activeName) out += ` ${paint(ANSI.warn, `→ ${best.name}`)}`;

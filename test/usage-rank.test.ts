@@ -41,40 +41,40 @@ test("issue #13: the account whose week resets sooner is used first while it has
   assert.equal(pickBest(ranked, null)!.name, "A");
 });
 
-// Made-up accounts. A: 97% of the week used, resets in 10h. B: fresh week, resets in 165h.
-// 0.2.0 moved to B here and A's last 3% expired.
-test("use it up: the sooner-resetting account is kept until it hits a limit", () => {
+// Made-up accounts. A resets in 10h. B: fresh week, resets in 165h.
+// 0.2.0 moved to B at 97% and A's last 3% expired; since #56 A is used up to the leave-at line (98%).
+test("use it up: the sooner-resetting account is kept until the leave-at line", () => {
   const B = acct("B", w(0, 165 * HOUR));
-  for (const used of [84, 95, 97, 99, 99.9]) {
+  for (const used of [84, 95, 97, 97.9]) {
     assert.equal(pickBest(rankAccounts([acct("A", w(used, 10 * HOUR)), B], NOW), "A")!.name, "A", `${used}% used`);
   }
-  assert.equal(pickBest(rankAccounts([acct("A", w(100, 10 * HOUR)), B], NOW), "A")!.name, "B");
+  for (const used of [98, 99.9, 100]) {
+    assert.equal(pickBest(rankAccounts([acct("A", w(used, 10 * HOUR)), B], NOW), "A")!.name, "B", `${used}% used`);
+  }
 });
 
-// Made-up accounts. With the reset days away, the last few % are not worth a limit stop: a swap
-// before the limit lets running sessions carry on.
-test("more than a day before its reset, an account is left once under 5% of its week is left", () => {
+// Made-up accounts. The last few % are not worth a limit stop: a swap before the limit lets
+// running sessions carry on (#56: at 98% used, whatever the reset time).
+test("an account is left once 98% of its week is used, whatever its reset time", () => {
   const B = acct("B", w(20, 6 * DAY));
   const pick = (used: number, resetsIn: number, b = B) => pickBest(rankAccounts([acct("A", w(used, resetsIn)), b], NOW), "A")!.name;
-  assert.equal(pick(94, 3 * DAY), "A");
-  assert.equal(pick(95, 3 * DAY), "A"); // exactly 5% left
-  assert.equal(pick(96, 3 * DAY), "B");
-  // the last 24h: use it up
-  assert.equal(pick(96, DAY + 60_000), "B");
-  assert.equal(pick(96, DAY), "A");
-  assert.equal(pick(99.9, HOUR), "A");
+  assert.equal(pick(96, 3 * DAY), "A");
+  assert.equal(pick(97.9, 3 * DAY), "A");
+  assert.equal(pick(98, 3 * DAY), "B"); // exactly the line
+  assert.equal(pick(98, DAY), "B");
+  assert.equal(pick(99.9, HOUR), "B");
   // also when the other week resets later or has not started
-  assert.equal(pick(96, 3 * DAY, acct("B", w(0, null))), "B");
+  assert.equal(pick(98, 3 * DAY, acct("B", w(0, null))), "B");
 });
 
 test("nearly spent, but the other account has too little left or is unknown: stay until the limit", () => {
-  const A = acct("A", w(97, 3 * DAY));
-  for (const B of [acct("B", w(91, 5 * DAY)), acct("B", w(97, 5 * DAY)), acct("B", w(97, 2 * DAY)), acct("B", w(100, 5 * DAY)), acct("B")]) {
+  const A = acct("A", w(98, 3 * DAY));
+  for (const B of [acct("B", w(91, 5 * DAY)), acct("B", w(98, 5 * DAY)), acct("B", w(98, 2 * DAY)), acct("B", w(100, 5 * DAY)), acct("B")]) {
     assert.equal(pickBest(rankAccounts([A, B], NOW), "A")!.name, "A");
   }
   assert.equal(pickBest(rankAccounts([A, acct("B", w(90, 5 * DAY))], NOW), "A")!.name, "B");
-  // both past 95%: each stays put until it is at its limit, then the other's rest is used
-  const B = acct("B", w(98, 5 * DAY));
+  // both past the line: each stays put until it is at its limit, then the other's rest is used
+  const B = acct("B", w(99, 5 * DAY));
   assert.equal(pickBest(rankAccounts([A, B], NOW), "B")!.name, "B");
   assert.equal(pickBest(rankAccounts([acct("A", w(100, 3 * DAY)), B], NOW), "A")!.name, "B");
 });

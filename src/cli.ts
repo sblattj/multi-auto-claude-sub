@@ -6,7 +6,7 @@ import { Writable } from "node:stream";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { existsSync, realpathSync } from "node:fs";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import type { AccountRecord, ActiveState, Vault } from "./types.js";
 import { pathsFor } from "./paths.js";
 import { createVault, readVaultConfig, updateVaultConfig, type SwapMode } from "./vault/store.js";
@@ -24,14 +24,14 @@ import { describeError, systemCaStatus, trustSystemCAs, TLS_TRUST_HINT } from ".
 import { TOKEN_URL } from "./oauth/client.js";
 import { USAGE_URL } from "./usage/usage.js";
 import { collectUsage, readUsageCache, type AccountUsage } from "./usage/collect.js";
-import { pickBest, rankAccounts, type Ranked } from "./usage/rank.js";
+import { parseLeaveAt, pickBest, rankAccounts, resolveLeaveAt, type Ranked } from "./usage/rank.js";
 import { explainPick, fmtAge, fmtDetails, fmtReset, fmtWindow } from "./usage/format.js";
 import { autoBest, DEFAULT_AUTO_TIMEOUT_MS, type AutoResult } from "./auto.js";
 import { isPlanLimit, limitsFileFor, readLimits } from "./usage/limits.js";
 import { needsRefresh, renderStatusline, spawnBackgroundRefresh } from "./usage/statusline.js";
 import { parseDuration, resolveLoginTimeoutMs } from "./util/duration.js";
 import { packageVersion } from "./version.js";
-import type { LivePolicy as LivePolicyName } from "./watch.js";
+import type { LeaveVia as LeaveViaName, LivePolicy as LivePolicyName } from "./watch.js";
 import { HELP } from "./help.js";
 import { swapExitCode } from "./cli-rules.js";
 import { recordSwapAround } from "./swap/record-swap.js";
@@ -115,9 +115,16 @@ interface BestPick {
   best: Ranked | undefined;
 }
 
+/** The leave-at line the watcher uses (watch config, default 98), so `usage`,
+ *  `best` and the status line agree with it. */
+async function leaveAtNow(): Promise<{ leaveAt: number }> {
+  const w = await import("./watch.js");
+  return { leaveAt: resolveLeaveAt((await w.readWatchConfig().catch(() => ({}) as { leaveAt?: number })).leaveAt) };
+}
+
 async function findBest(vault: Vault, active: ActiveState): Promise<BestPick> {
   const usages = await collectUsage(vault, active, { refresh: true });
-  const ranked = rankAccounts(usages);
+  const ranked = rankAccounts(usages, Date.now(), await leaveAtNow());
   return { usages, ranked, best: pickBest(ranked, await vault.activeAccount()) };
 }
 
@@ -163,7 +170,7 @@ async function printSwapUsage(vault: Vault, active: ActiveState, name: string, p
     }
     for (const f of cachedFootnote(usages, now)) log.info(f);
     if (!pick) {
-      const best = pickBest(rankAccounts(usages, now), name);
+      const best = pickBest(rankAccounts(usages, now, await leaveAtNow()), name);
       if (best && best.name !== name) log.info(`tip: ${best.name} looks better right now; macsub swap --best`);
     }
   } catch {
@@ -341,12 +348,13 @@ async function main(): Promise<number> {
       const usages = await collectUsage(vault, active, { refresh: true });
       const now = Date.now();
       const activeName = await vault.activeAccount();
-      const ranked = rankAccounts(usages, now);
+      const { leaveAt } = await leaveAtNow();
+      const ranked = rankAccounts(usages, now, { leaveAt });
       const best = pickBest(ranked, activeName);
       const degraded = usages.some((u) => !u.usage || u.cached);
       if (values.json) {
         const accounts = usages.map((u) => ({ ...u, active: u.name === activeName, rank: ranked.find((r) => r.name === u.name) }));
-        console.log(JSON.stringify({ best: best?.name ?? null, accounts }, null, 2));
+        console.log(JSON.stringify({ best: best?.name ?? null, leaveAt, accounts }, null, 2));
         return degraded ? 2 : 0;
       }
       if (usages.length === 0) {
@@ -385,7 +393,7 @@ async function main(): Promise<number> {
         ]);
         const names = recs.map((r) => r.name);
         const now = Date.now();
-        process.stdout.write(renderStatusline({ names, activeName, cache, limits: limits.until, now, color: !process.env.NO_COLOR }));
+        process.stdout.write(renderStatusline({ names, activeName, cache, limits: limits.until, now, color: !process.env.NO_COLOR, ...(await leaveAtNow()) }));
         if (names.length > 0 && needsRefresh(names, cache, now)) {
           await spawnBackgroundRefresh(join(p.macsubHome, ".usage-refresh"), now);
         }
@@ -448,14 +456,19 @@ async function main(): Promise<number> {
         } catch (e) {
           usage(e instanceof Error ? e.message : String(e));
         }
+        const w = await import("./watch.js");
+        const wcfg = await w.readWatchConfig().catch((): import("./watch.js").WatchConfig => ({}));
         const r = await autoBest(vault, active, {
           trigger: "auto",
           maxAgeMs: parseDuration(values["max-age"] ?? "5m"),
           timeoutMs: values.timeout !== undefined ? parseDuration(values.timeout) : DEFAULT_AUTO_TIMEOUT_MS,
+          leaveAt: resolveLeaveAt(wcfg.leaveAt),
           // other sessions already running would stall on a swap: same policy as the watcher
-          gate: async ({ to, recs, early }) => {
-            const w = await import("./watch.js");
-            const policy = lf.resolveLivePolicy(liveFlag, liveFlag === undefined ? (await w.readWatchConfig()).live : undefined);
+          gate: async ({ to, recs, early, leavingBlocked }) => {
+            // an outside coordinator (leave-via fleet) moves sessions off an account that still works
+            const fleet = w.fleetDeferReason(w.resolveLeaveVia(wcfg.leaveVia), leavingBlocked);
+            if (fleet !== null) return fleet;
+            const policy = lf.resolveLivePolicy(liveFlag, liveFlag === undefined ? wcfg.live : undefined);
             return w.sessionGate(process.env, policy, { to, recs, early });
           },
         });
@@ -628,13 +641,27 @@ async function main(): Promise<number> {
           every: { type: "string" },
           live: { type: "string" },
           "min-dwell": { type: "string" },
+          "leave-at": { type: "string" },
+          "leave-via": { type: "string" },
+          "leave-hook": { type: "string" },
           "dry-run": { type: "boolean" },
           lines: { type: "string" },
+          json: { type: "boolean" },
         },
       });
       const w = await import("./watch.js");
       const live = values.live;
       if (live !== undefined && !w.LIVE_POLICIES.includes(live as LivePolicyName)) usage(`--live must be one of ${w.LIVE_POLICIES.join(", ")}`);
+      let leaveAt: number | undefined;
+      try {
+        leaveAt = values["leave-at"] !== undefined ? parseLeaveAt(values["leave-at"]) : undefined;
+      } catch (e) {
+        usage((e as Error).message);
+      }
+      const leaveVia = values["leave-via"];
+      if (leaveVia !== undefined && !w.LEAVE_VIAS.includes(leaveVia as LeaveViaName)) usage(`--leave-via must be one of ${w.LEAVE_VIAS.join(", ")}`);
+      const leaveHook = values["leave-hook"];
+      if (leaveHook !== undefined && leaveHook !== "none" && !isAbsolute(leaveHook)) usage("--leave-hook must be an absolute path (or none to clear it)");
       switch (sub) {
         case "start": {
           const program = [process.execPath, realpathSync(process.argv[1]!)];
@@ -655,8 +682,15 @@ async function main(): Promise<number> {
             ...(everyMs !== undefined ? { everyMs } : {}),
             ...(live !== undefined ? { live: live as LivePolicyName } : {}),
             ...(minDwellMs !== undefined ? { minDwellMs } : {}),
+            ...(leaveAt !== undefined ? { leaveAt } : {}),
+            ...(leaveVia !== undefined ? { leaveVia: leaveVia as LeaveViaName } : {}),
+            ...(leaveHook !== undefined ? { leaveHook: leaveHook === "none" ? "" : leaveHook } : {}),
           });
           log.info(`watching: every ${fmtMinutes(r.cfg.everyMs!)}, live sessions: ${r.cfg.live ?? w.DEFAULT_LIVE_POLICY}`);
+          log.info(
+            `leave at: ${resolveLeaveAt(r.cfg.leaveAt)}% of the week used · moved by: ${w.resolveLeaveVia(r.cfg.leaveVia)}` +
+              (r.cfg.leaveHook ? ` · hook: ${r.cfg.leaveHook}` : ""),
+          );
           log.info(`agent: ${r.plist}`);
           log.info(`log: tail -f ${join(pathsFor().macsubHome, "auto.log")}`);
           log.info("off: macsub watch stop");
@@ -676,9 +710,15 @@ async function main(): Promise<number> {
           }
           const st = await w.watchStatus();
           const on = st.enabled && !st.envOff;
+          if (values.json) {
+            // stable keys for outside coordinators (an agent fleet reads on, leaveVia, leaveAt)
+            console.log(JSON.stringify({ on, ...st }, null, 2));
+            return 0;
+          }
           console.log(`watch: ${on ? "on" : "off"}${st.envOff ? " (MACSUB_WATCH=off)" : ""}`);
           console.log(`agent: ${st.installed ? st.plist : "not installed"}${st.installed ? (st.loaded ? " (loaded)" : " (NOT loaded: macsub watch start)") : ""}`);
           console.log(`every: ${fmtMinutes(st.everyMs)} · live sessions: ${st.live} · min gap between swaps: ${fmtMinutes(st.minDwellMs)}`);
+          console.log(`leave at: ${st.leaveAt}% of the week used · moved by: ${st.leaveVia}${st.leaveHook ? ` · hook: ${st.leaveHook}` : ""}`);
           if (st.lastSwapAt !== undefined) console.log(`last watcher swap: ${new Date(st.lastSwapAt).toISOString()}`);
           console.log(`log: ${st.log}`);
           const lines = await w.watchLogTail(process.env, n);

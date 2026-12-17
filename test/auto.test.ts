@@ -215,14 +215,14 @@ const opts = (env: NodeJS.ProcessEnv, f: { fetch: FetchImpl }, s: { impl: typeof
 test("on-limit: the limit counts even when usage still shows room, and the next check does not move back", async (t) => {
   const { env } = await home(t);
   const vault = new FakeVault([rec("A"), rec("B")], "A");
-  const f = usageFetch({ [tok("A")]: [99, 10 * HOUR], [tok("B")]: [0, 165 * HOUR] });
+  const f = usageFetch({ [tok("A")]: [97, 10 * HOUR], [tok("B")]: [0, 165 * HOUR] });
   const s = swapSpy(vault);
   const auto = await autoBest(vault, new FakeActive(), { trigger: "auto", ...opts(env, f, s) });
-  assert.equal(auto.action, "kept", "99% used is still used up first");
+  assert.equal(auto.action, "kept", "97% used is under the leave-at line: still used up first");
   const hit = await autoBest(vault, new FakeActive(), { trigger: "limit", ...opts(env, f, s) });
   assert.deepEqual([hit.action, hit.to], ["swapped", "B"]);
   const tick = await autoBest(vault, new FakeActive(), { trigger: "watch", ...opts(env, f, s, NOW + 10 * 60_000) });
-  assert.equal(tick.action, "kept", "A still shows 99%, but it was just refused");
+  assert.equal(tick.action, "kept", "A still shows 97%, but it was just refused");
   assert.deepEqual(s.calls, ["B"]);
 });
 
@@ -320,7 +320,7 @@ test("a temporary 429 on a nearly spent account is no reason for on-limit to mov
   const run = async (opts: { trigger: "limit" | "auto"; planLimit?: boolean }) => {
     const h = await home(t);
     const vault = new FakeVault([rec("A"), rec("B")], "A");
-    const u = usageFetch({ "sk-ant-fake-access-A": [97, 3 * DAY], "sk-ant-fake-access-B": [10, 6 * DAY] });
+    const u = usageFetch({ "sk-ant-fake-access-A": [98, 3 * DAY], "sk-ant-fake-access-B": [10, 6 * DAY] });
     const s = swapSpy(vault);
     const r = await autoBest(vault, new FakeActive(), { ...opts, env: h.env, fetchImpl: u.fetch, client: noRefresh, swapImpl: s.impl, now: () => NOW });
     return { r, calls: s.calls };
@@ -328,7 +328,7 @@ test("a temporary 429 on a nearly spent account is no reason for on-limit to mov
   // other sessions may be working: on-limit has no live-session check
   const temporary = await run({ trigger: "limit", planLimit: false });
   assert.equal(temporary.r.action, "kept");
-  assert.match(temporary.r.reason, /A still has 3% of weekly left/);
+  assert.match(temporary.r.reason, /A still has 2% of weekly left/);
   assert.deepEqual(temporary.calls, []);
   assert.deepEqual((await run({ trigger: "limit" })).calls, ["B"]);
   assert.deepEqual((await run({ trigger: "auto" })).calls, ["B"]);

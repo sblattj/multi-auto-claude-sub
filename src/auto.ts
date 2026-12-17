@@ -39,6 +39,8 @@ export interface AutoOptions {
   /** trigger "limit" only: false when the refusal was not a plan limit (see
    *  isPlanLimit), so the usage numbers alone decide */
   planLimit?: boolean;
+  /** % of the week used at which the current account is left early (default 98, #56) */
+  leaveAt?: number;
   /** how long to wait for another run to finish (default: 8s after a limit, else 0) */
   lockWaitMs?: number;
   env?: NodeJS.ProcessEnv;
@@ -50,7 +52,15 @@ export interface AutoOptions {
   detectSessions?: () => Promise<string[]>;
   /** last say before the target is refreshed and installed: return a reason
    *  to defer (nothing changes, action "deferred"), or null to go ahead */
-  gate?: (move: { from: string | null; to: string; recs: AccountRecord[]; leavingBlocked: boolean; early: boolean }) => Promise<string | null>;
+  gate?: (move: {
+    from: string | null;
+    to: string;
+    recs: AccountRecord[];
+    leavingBlocked: boolean;
+    early: boolean;
+    /** % of the current account's week used, when known */
+    fromPct?: number;
+  }) => Promise<string | null>;
 }
 
 export type AutoAction = "kept" | "swapped" | "skipped" | "deferred";
@@ -103,6 +113,7 @@ async function decideAndSwap(
   home: string,
 ): Promise<AutoResult> {
   const now = opts.now ?? Date.now;
+  const rankOpts = opts.leaveAt !== undefined ? { leaveAt: opts.leaveAt } : {};
   let from = await vault.activeAccount();
   const recs = await vault.list();
   if (recs.length < 2) return { action: "skipped", from, reason: "fewer than two vaulted accounts" };
@@ -143,7 +154,7 @@ async function decideAndSwap(
       const cands = await cachedCandidates();
       const fresh = cands.every((c) => c.usage !== undefined && now() - c.usage.fetchedAt <= opts.maxAgeMs!);
       if (fresh) {
-        const ranked = rankAccounts(cands, now());
+        const ranked = rankAccounts(cands, now(), rankOpts);
         if (pickBest(ranked, from)?.name === from) {
           return { action: "kept", from, reason: `${from} is still best (usage checked within ${Math.round(opts.maxAgeMs / 60_000)}m)` };
         }
@@ -166,14 +177,14 @@ async function decideAndSwap(
       // staying is fine, unless the current account can't be used
       usages = await cachedCandidates();
       const cur = usages.find((u) => u.name === from);
-      if (!cur || rankOne(cur, now()).tier !== "blocked") {
+      if (!cur || rankOne(cur, now(), rankOpts).tier !== "blocked") {
         return { action: "skipped", from, reason: `usage check timed out after ${timeoutMs / 1000}s` };
       }
     } else {
       usages = read;
     }
     const t = now();
-    let ranked = rankAccounts(usages, t);
+    let ranked = rankAccounts(usages, t, rankOpts);
     const cur = ranked.find((r) => r.name === from);
     const curBlocked = cur?.tier === "blocked";
     /** better accounts that could not be installed, best first */
@@ -197,7 +208,14 @@ async function decideAndSwap(
       }
 
       if (opts.gate) {
-        const why = await opts.gate({ from, to: best.name, recs, leavingBlocked: curBlocked && best.tier !== "blocked", early });
+        const why = await opts.gate({
+          from,
+          to: best.name,
+          recs,
+          leavingBlocked: curBlocked && best.tier !== "blocked",
+          early,
+          ...(cur?.weeklyLeft !== undefined ? { fromPct: Math.round((100 - cur.weeklyLeft) * 10) / 10 } : {}),
+        });
         if (why !== null) return { action: "deferred", from, to: best.name, reason: `${best.name} is best (${describeRank(best, t)}) but ${why}` };
       }
 

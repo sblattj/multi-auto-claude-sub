@@ -374,7 +374,7 @@ test("watch tick: leaving a nearly spent account early never stops running sessi
   const nearlySpent = async (cfg: Record<string, unknown>) => {
     const sc = await scene(t, { enabled: true, ...cfg });
     const snap = (pct: number, resetIn: number) => ({ fetchedAt: NOW - 60_000, scoped: [], weekly: { pct, resetsAt: NOW + resetIn } });
-    await writeFile(join(sc.env.MACSUB_HOME!, "usage.json"), JSON.stringify({ A: snap(10, 6 * DAY), B: snap(97, 3 * DAY) }));
+    await writeFile(join(sc.env.MACSUB_HOME!, "usage.json"), JSON.stringify({ A: snap(10, 6 * DAY), B: snap(98, 3 * DAY) }));
     await sc.session(4242);
     return sc;
   };

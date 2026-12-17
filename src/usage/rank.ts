@@ -12,16 +12,16 @@
  * Use A's last 16% before Tuesday, then B; B still has its whole week after.
  * (The old "% left per hour" score picked B: 0.60 vs 0.21, and A's 16% expired.)
  *
- * In the last LEAVE_EARLY_BEFORE_MS before its reset that account is used UP:
- * macsub stays on it until it is at a limit, however little is left. Earlier in
- * the week it is left once under LEAVE_LEFT % remains, if another account is
+ * An account is left once leaveAt % of its week is used (default
+ * DEFAULT_LEAVE_AT, issue #56), whatever its reset time, if another account is
  * worth moving to: a session moved before the limit carries on (when the move is
- * approved, see watch.ts), one that hits the limit stops.
+ * approved, see watch.ts), one that hits the limit stops. The last few % are not
+ * worth a stop at the wall.
  *
  * A swap interrupts running sessions, so it must not land on an account that
  * stops again at once: one with under SWITCH_MIN_LEFT % of its week left is
- * only moved to when nothing better is usable. LEAVE_LEFT is lower than that, so
- * an account that was left early is not moved back to.
+ * only moved to when nothing better is usable. leaveAt is kept above
+ * 100 - SWITCH_MIN_LEFT, so an account that was left early is not moved back to.
  * A week that has not started yet counts as resetting a full week from now, so an account whose
  * clock is not running yet is used last and its clock starts as late as possible.
  */
@@ -33,10 +33,30 @@ const WEEK_MS = 168 * HOUR;
 export const STICKY_RESET_MS = 6 * HOUR;
 /** do not move to an account with less than this % of its week left if another is usable */
 export const SWITCH_MIN_LEFT = 10;
-/** leave an account with less than this % of its week left, before it hits the limit ... */
-export const LEAVE_LEFT = 5;
-/** ... unless its week resets within this time: then use it up */
-export const LEAVE_EARLY_BEFORE_MS = 24 * HOUR;
+ /** leave an account once this % of its week is used, before it hits the limit (#56) */
+export const DEFAULT_LEAVE_AT = 98;
+/** the lowest leaveAt: a left account must never be a move target (SWITCH_MIN_LEFT) */
+export const MIN_LEAVE_AT = 100 - SWITCH_MIN_LEFT + 1;
+
+export interface RankOptions {
+  /** % of the week used at which an account is left early (default DEFAULT_LEAVE_AT) */
+  leaveAt?: number;
+}
+
+/** `--leave-at`: a percent of the week used, MIN_LEAVE_AT to 100 ("98" or "98%"). Throws otherwise. */
+export function parseLeaveAt(s: string): number {
+  const m = /^(\d+(?:\.\d+)?)%?$/.exec(s.trim());
+  const n = m ? Number(m[1]) : NaN;
+  if (!(n >= MIN_LEAVE_AT && n <= 100)) {
+    throw new Error(`--leave-at must be a percent of the week used from ${MIN_LEAVE_AT} to 100, got ${JSON.stringify(s)}`);
+  }
+  return n;
+}
+
+/** A saved leaveAt, or the default when it is missing or out of range. */
+export function resolveLeaveAt(v: unknown): number {
+  return typeof v === "number" && v >= MIN_LEAVE_AT && v <= 100 ? v : DEFAULT_LEAVE_AT;
+}
 
 export type Tier = "ready" | "unknown" | "blocked";
 
@@ -56,7 +76,7 @@ export interface Ranked {
   weeklyResetsAt?: number | null;
   /** epoch ms the unused weekly allowance expires (an unstarted week: now + 7d) */
   deadline?: number;
-  /** under LEAVE_LEFT % left and the reset is more than a day away: leave before the limit */
+  /** at or over leaveAt % of the week used: leave before the limit */
   nearlySpent?: boolean;
   /** blocked accounts: when the limit that blocks them resets */
   availableAt?: number;
@@ -68,7 +88,7 @@ function current(w: UsageWindow | undefined, now: number): UsageWindow | undefin
   return w.resetsAt !== null && w.resetsAt <= now ? { pct: 0, resetsAt: null } : w;
 }
 
-export function rankOne(c: Candidate, now: number = Date.now()): Ranked {
+export function rankOne(c: Candidate, now: number = Date.now(), opts: RankOptions = {}): Ranked {
   const week = current(c.usage?.weekly, now);
   const limited = c.limitedUntil !== undefined && c.limitedUntil > now ? [c.limitedUntil] : [];
   if (!c.usage || !week) {
@@ -83,16 +103,16 @@ export function rankOne(c: Candidate, now: number = Date.now()): Ranked {
   }
 
   const deadline = week.resetsAt === null ? now + WEEK_MS : week.resetsAt;
-  const nearlySpent = weeklyLeft < LEAVE_LEFT && deadline - now > LEAVE_EARLY_BEFORE_MS;
+  const nearlySpent = week.pct >= resolveLeaveAt(opts.leaveAt);
   return { ...base, tier: "ready", deadline, ...(nearlySpent ? { nearlySpent } : {}) };
 }
 
 const TIER_ORDER: Record<Tier, number> = { ready: 0, unknown: 1, blocked: 2 };
 
 /** Usable accounts first, soonest weekly reset first, then most left. */
-export function rankAccounts(cands: Candidate[], now: number = Date.now()): Ranked[] {
+export function rankAccounts(cands: Candidate[], now: number = Date.now(), opts: RankOptions = {}): Ranked[] {
   return cands
-    .map((c) => rankOne(c, now))
+    .map((c) => rankOne(c, now, opts))
     .sort(
       (a, b) =>
         TIER_ORDER[a.tier] - TIER_ORDER[b.tier] ||

@@ -20,12 +20,18 @@ Usage:
                                                  (default: the watcher's setting, else approved)
   macsub on-limit                                Claude Code StopFailure hook (rate_limit):
                                                  swap to the best account and notify
-  macsub watch start [--every 10m] [--live approved|defer|always] [--min-dwell 30m] [--dry-run]
+  macsub watch start [--every 10m] [--live approved|defer|always] [--min-dwell 30m]
+                     [--leave-at 98] [--leave-via macsub|fleet] [--leave-hook /abs/path|none] [--dry-run]
                                                  start a background watcher (launchd agent) that moves
-                                                 to the best account without waiting for a limit
+                                                 to the best account without waiting for a limit;
+                                                 --leave-at: % of the week used at which an account is
+                                                 left (91 to 100, default 98); --leave-via fleet: an
+                                                 outside coordinator moves off a working account, macsub
+                                                 only leaves one at its limit; --leave-hook: started as
+                                                 <hook> <from> <to> <usedPct> when the fleet should move
   macsub watch stop                              stop it and remove the agent (the off switch;
                                                  MACSUB_WATCH=off also skips every run)
-  macsub watch status [--lines 10]               is it on, its settings, its last decisions
+  macsub watch status [--lines 10] [--json]      is it on, its settings, its last decisions
   macsub watch run [--dry-run]                   one check now (what the agent runs)
   macsub statusline                              status-line segment from cached usage (no network)
   macsub rm <name>                               remove an account from the vault
@@ -51,10 +57,10 @@ Usage:
 Exit codes: 0 ok · 2 warnings only · 1 failure
 
 Best account: weekly allowance is use-it-or-lose-it, so the pick is the usable account
-whose week resets SOONEST. Within 24h of that reset it is used UP: macsub stays until it hits
-a limit. Earlier than that, macsub leaves once under 5% is left.
-E.g. A 97% used, resets in 10h vs B 0% used, resets in 7d → A until it is at its limit, then B.
-A 97% used, resets in 3d vs B 0% used, resets in 7d → B.
+whose week resets SOONEST. It is used up to the leave-at line (98% of the week used by
+default, watch start --leave-at), then left before the limit, whatever its reset time.
+E.g. A 97% used, resets in 10h vs B 0% used, resets in 7d → A until 98%, then B.
+A 98% used, resets in 3d vs B 0% used, resets in 7d → B.
 Otherwise a usable account is only left for one whose week resets 6h+ sooner. Either way the
 other account needs 10%+ of its week left.
 A week not started yet counts as 7d away.

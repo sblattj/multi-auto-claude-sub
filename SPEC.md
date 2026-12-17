@@ -322,10 +322,10 @@ without data; else `ready`. Deadline = the weekly reset (now + 7d when the week 
 not started). Order: tier (ready, unknown, blocked), then deadline ascending, then
 weekly % left descending, then name.
 
-Pick (`pickBest`): an account is used up in the last 24h before its reset, and left
-just before its limit when the reset is further away. Worth moving to = ready, with at
-least 10% of its week left. Nearly spent = ready, under 5% of its week left, deadline
-more than 24h away.
+Pick (`pickBest`): an account is used up to the leave-at line and left there, before
+its limit, whatever its reset time (#56). Worth moving to = ready, with at least 10% of
+its week left. Nearly spent = ready, at least leaveAt % of its week used (watch config
+`leaveAt`, default 98, 91 to 100 so a left account is never worth moving to).
 
 - Current is ready: keep it, unless the first account worth moving to has a
   deadline more than 6h sooner, or current is nearly spent.
@@ -338,7 +338,16 @@ more than 24h away.
   it, as a missing number is not a limit; no pick when no account is ready.
 
 Example: A 97% used resetting in 10h, B 0% used resetting in 165h. On A: stay. A at
-100%, or refused: B. A 97% used resetting in 70h: B, as an early move.
+98% (any reset time), at 100%, or refused: B; the 98% move is an early move.
+
+Leave via (#56, watch config `leaveVia`, default `macsub`): with `fleet`, the watcher
+and `best --auto` gates defer every move whose current account is not blocked
+(`fleetDeferReason`), before the dwell and live-session checks. For an early move the
+watcher starts `leaveHook` (absolute path) as `<hook> <from> <to> <usedPct>` with
+`MACSUB_LEAVE_FROM/TO/PCT`, not awaited, killed after 30s, exit logged to auto.log,
+never on a dry run. on-limit has no gate and is unchanged. `watch status --json` =
+`{ on, enabled, installed, loaded, plist, everyMs, live, minDwellMs, lastSwapAt?,
+leaveAt, leaveVia, leaveHook?, log, envOff, agentEnvOff }`.
 
 Why not % left ÷ hours (the rule up to 0.1.16): A 84% used resetting in 75.5h vs B
 0% used resetting in 165.5h scored A 0.21, B 0.60 and picked B, so A's 16% expired
