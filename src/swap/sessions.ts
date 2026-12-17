@@ -20,6 +20,25 @@ function isPidAlive(pid: number): boolean {
   }
 }
 
+/** The live pids among <configHome>/sessions/<pid>.json; [] when the folder is missing. */
+export async function liveSessionPids(opts: SessionScanOptions = {}): Promise<number[]> {
+  const sessionsDir = opts.sessionsDir ?? pathsFor(opts.env ?? process.env).sessionsDir;
+  let files: string[];
+  try {
+    files = await readdir(sessionsDir);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException)?.code === "ENOENT") return [];
+    throw e;
+  }
+  const pids: number[] = [];
+  for (const f of files) {
+    const m = /^(\d+)\.json$/.exec(f);
+    const pid = m ? Number(m[1]) : NaN;
+    if (Number.isInteger(pid) && pid > 0 && isPidAlive(pid)) pids.push(pid);
+  }
+  return pids.sort((a, b) => a - b);
+}
+
 /** Scan <configHome>/sessions/<pid>.json (alive pid?) and
  *  <configHome>/ide/<port>.lock; return warning strings. Never kills anything. */
 export async function detectLiveSessions(opts: SessionScanOptions = {}): Promise<string[]> {

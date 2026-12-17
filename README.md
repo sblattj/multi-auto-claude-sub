@@ -166,6 +166,13 @@ of them is set and non-empty, `macsub current` prints a warning block and
 `env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN -u CLAUDE_CODE_OAUTH_TOKEN claude`
 runs Claude Code on the vault account.
 
+The same goes for sessions that are already running: one started with any of
+those credential variables keeps that account until it restarts, whatever
+macsub swaps. `macsub swap`, `best --auto` and the watcher check every live
+session's environment and name each such pid as **not moved** (in the warning,
+in `auto.log`, and as `pinnedSessions` in `macsub watch status --json`);
+`macsub doctor` lists them too. Only variable names are read out, never values.
+
 ## Usage and the best account
 
 `macsub usage` reads the same numbers as Claude Code's `/usage` screen for every
@@ -349,7 +356,8 @@ stopped), and `macsub swap <name>` works as always, so the fleet swaps by name.
 `MACSUB_LEAVE_PCT`) each run while the current account is past the line, detached
 and killed after 30s; a failure is only logged. A dry run never starts it.
 `macsub watch status --json` prints the settings for such a tool to check:
-`on`, `leaveVia`, `leaveAt`, `leaveHook`, `live`, `everyMs` and the rest.
+`on`, `leaveVia`, `leaveAt`, `leaveHook`, `live`, `everyMs`, `pinnedSessions`
+(live sessions no swap can move) and the rest.
 
 ```sh
 macsub watch start --dry-run   # print the agent it would install, change nothing

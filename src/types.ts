@@ -55,6 +55,9 @@ export interface SwapResult {
   to: string;
   warnings: string[];
   detail?: string;
+  /** live Claude Code sessions this swap did not reach: their own environment
+   *  holds a credential variable that Claude Code reads before the keychain */
+  notMoved?: { pid: number; vars: string[] }[];
 }
 
 export type HealthLevel =

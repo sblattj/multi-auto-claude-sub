@@ -11,7 +11,8 @@ import type {
   Vault,
 } from "../types.js";
 import { withClaudeLocks } from "./locks.js";
-import { detectLiveSessions } from "./sessions.js";
+import { detectLiveSessions, liveSessionPids } from "./sessions.js";
+import { detectPinnedSessions, pinnedWarnings, type PinnedSession } from "./pinned.js";
 import { isPlaceholder, sameIdentity } from "../vault/identity.js";
 import { movesToApprove } from "./moves.js";
 
@@ -19,6 +20,9 @@ export interface SwapOptions {
   env?: NodeJS.ProcessEnv;
   /** inject session detection (tests); default scans the real config dir */
   detectSessions?: () => Promise<string[]>;
+  /** inject pinned-session detection (tests); default reads each live
+   *  session's environment with ps (swap/pinned.ts) */
+  detectPinned?: () => Promise<PinnedSession[]>;
 }
 
 export async function swap(
@@ -29,6 +33,8 @@ export async function swap(
 ): Promise<SwapResult> {
   const env = opts.env ?? process.env;
   const detect = opts.detectSessions ?? (() => detectLiveSessions({ env }));
+  const detectPinned =
+    opts.detectPinned ?? (async () => detectPinnedSessions(await liveSessionPids({ env })));
   const from = await vault.activeAccount();
   const found = await vault.get(toName);
   if (!found) {
@@ -49,6 +55,22 @@ export async function swap(
     warnings.push(...(await detect()));
   } catch (e) {
     warnings.push(`session detection failed: ${errMsg(e)}`);
+  }
+  // live sessions that sign in from their own environment: the swap can't move them
+  let notMoved: PinnedSession[] = [];
+  try {
+    notMoved = await detectPinned();
+  } catch (e) {
+    warnings.push(`can't tell which live sessions sign in from their environment: ${errMsg(e)}`);
+  }
+  if (notMoved.length > 0) {
+    const pinnedPids = new Set(notMoved.map((p) => p.pid));
+    // drop the generic line for a pid the pinned line explains
+    for (let i = warnings.length - 1; i >= 0; i--) {
+      const m = /^live Claude Code session \(pid (\d+)\)/.exec(warnings[i] ?? "");
+      if (m && pinnedPids.has(Number(m[1]))) warnings.splice(i, 1);
+    }
+    warnings.push(...pinnedWarnings(notMoved));
   }
 
   // step 2: locks (§3 order); steps 3-6 inside; release in finally
@@ -187,6 +209,7 @@ export async function swap(
         to: toName,
         warnings,
         detail: target.oauthAccount.emailAddress,
+        ...(notMoved.length > 0 ? { notMoved } : {}),
       };
     },
     { env },

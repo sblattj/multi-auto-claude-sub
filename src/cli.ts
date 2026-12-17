@@ -13,7 +13,8 @@ import { createVault, readVaultConfig, updateVaultConfig, type SwapMode } from "
 import { createActiveState } from "./vault/credentials.js";
 import { buildAddedRecord } from "./vault/add.js";
 import { swap } from "./swap/swap.js";
-import { detectLiveSessions } from "./swap/sessions.js";
+import { detectLiveSessions, liveSessionPids } from "./swap/sessions.js";
+import { describeNotMoved, detectPinnedSessions, pinnedWarnings } from "./swap/pinned.js";
 import { assess } from "./oauth/health.js";
 import { OAuthClient } from "./oauth/client.js";
 import { ensureHealthy, refreshAccount } from "./pipeline.js";
@@ -720,6 +721,8 @@ async function main(): Promise<number> {
           console.log(`every: ${fmtMinutes(st.everyMs)} · live sessions: ${st.live} · min gap between swaps: ${fmtMinutes(st.minDwellMs)}`);
           console.log(`leave at: ${st.leaveAt}% of the week used · moved by: ${st.leaveVia}${st.leaveHook ? ` · hook: ${st.leaveHook}` : ""}`);
           if (st.lastSwapAt !== undefined) console.log(`last watcher swap: ${new Date(st.lastSwapAt).toISOString()}`);
+          if (st.pinnedSessions.length > 0) console.log(`not moved by swaps: ${describeNotMoved(st.pinnedSessions)} (restart them without the variable)`);
+          if (st.pinnedError) console.log(`not moved by swaps: unknown (${st.pinnedError})`);
           console.log(`log: ${st.log}`);
           const lines = await w.watchLogTail(process.env, n);
           for (const l of lines) console.log(`  ${l}`);
@@ -755,6 +758,14 @@ async function main(): Promise<number> {
       const overrides = envOverrides();
       if (overrides.length > 0) for (const w of envOverrideWarnings(overrides)) log.warn(w);
       else log.info("env overrides: none");
+      // a running Claude Code session started with a credential var never follows a swap
+      try {
+        const pinned = await detectPinnedSessions(await liveSessionPids());
+        if (pinned.length > 0) for (const w of pinnedWarnings(pinned)) log.warn(w);
+        else log.info("live sessions pinned by env credentials: none");
+      } catch (err) {
+        log.warn(`live sessions pinned by env credentials: unknown (${describeError(err)})`);
+      }
       for (const [label, lk] of [["oauth refresh lock", p.oauthRefreshLock], ["claude.lock", p.claudeLock], ["config lock", p.claudeJsonLock]] as const) {
         log.info(`${label}: ${existsSync(lk) ? "PRESENT (claude running?)" : "free"}`);
       }

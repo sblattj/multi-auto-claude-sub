@@ -19,6 +19,7 @@ import { refreshAccount } from "./pipeline.js";
 import { pathsFor } from "./paths.js";
 import { recordSwapAround } from "./swap/record-swap.js";
 import { swap as realSwap } from "./swap/swap.js";
+import { describeNotMoved } from "./swap/pinned.js";
 import { acquireDirLock, LockTimeoutError } from "./swap/locks.js";
 import { collectUsage, readUsageCache, type AccountUsage } from "./usage/collect.js";
 import { limitsFileFor, readLimits, recordLimit } from "./usage/limits.js";
@@ -74,6 +75,8 @@ export interface AutoResult {
   busy?: boolean;
   /** the limit was on an account another run has already left: nothing to announce */
   alreadyMoved?: boolean;
+  /** swapped: live sessions the swap did not reach (their env holds a credential) */
+  notMoved?: { pid: number; vars: string[] }[];
 }
 
 export const DEFAULT_AUTO_TIMEOUT_MS = 4_000;
@@ -246,7 +249,15 @@ async function decideAndSwap(
         return { action: "skipped", from, reason: `swap to ${best.name} failed: ${res.outcome}${res.detail ? ` (${res.detail})` : ""}` };
       }
       const skipped = dead.map((d) => `; ${d.name} needs a login: macsub login ${d.name}`).join("");
-      return { action: "swapped", from, to: best.name, reason: describeWhy(best, ranked, t) + skipped };
+      const pinned = res.notMoved ?? [];
+      const unmoved = pinned.length > 0 ? `; ${describeNotMoved(pinned)}` : "";
+      return {
+        action: "swapped",
+        from,
+        to: best.name,
+        reason: describeWhy(best, ranked, t) + skipped + unmoved,
+        ...(pinned.length > 0 ? { notMoved: pinned } : {}),
+      };
     }
   } finally {
     await lock.release();

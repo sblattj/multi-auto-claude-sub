@@ -61,7 +61,14 @@ removed.
 ## 4. Swap algorithm (`macsub swap <name>`)
 
 1. **Warn on live sessions** (never kill): scan `~/.claude/sessions/<pid>.json`
-   (pid alive?) and `~/.claude/ide/<port>.lock`; collect warnings.
+   (pid alive?) and `~/.claude/ide/<port>.lock`; collect warnings. Then read each
+   live pid's environment with one `ps eww -o pid=,command= -p <pids>`: a session
+   whose environment holds a non-empty `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_API_KEY`
+   or `CLAUDE_CODE_OAUTH_TOKEN` signs in with it before the keychain login, so no
+   swap can move it (its environment is fixed until it restarts). Each such pid
+   goes in the result's `notMoved` (`{pid, vars}`, names only, never values) with
+   a "not moved" warning in place of the generic one, so the outcome is
+   `swapped-with-warnings`. A failing scan is a warning, never a failed swap (#57).
 2. Acquire locks (§3 order).
 3. **Re-vault the outgoing account**: read live credential + `oauthAccount` and
    save into the outgoing account's record - CC rotates BOTH tokens in place, so
@@ -445,7 +452,9 @@ So a swap can't be "new sessions only": every swap reaches running sessions.
   and is an error. `--dry-run` prints the
   plist and changes nothing. macOS only.
 - `watch stop`: `enabled: false`, bootout, delete the plist.
-- `watch status`: config, plist present, `launchctl print` loaded, `MACSUB_WATCH=off`
+- `watch status`: config, plist present, `launchctl print` loaded, the live sessions
+  pinned by an env credential (`pinnedSessions`, `pinnedError` when the scan
+  failed; see §4 step 1), `MACSUB_WATCH=off`
   from the shell or from the installed plist's environment, and the last `--lines N`
   (a non-negative integer, default 10) auto.log lines whose trigger field is
   `watch`.

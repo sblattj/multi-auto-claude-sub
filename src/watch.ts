@@ -38,6 +38,8 @@ import { pathsFor } from "./paths.js";
 import { readVaultConfig, updateVaultConfig } from "./vault/store.js";
 import { moveKey } from "./swap/moves.js";
 import { resolveLeaveAt } from "./usage/rank.js";
+import { detectPinnedSessions, type PinnedSession } from "./swap/pinned.js";
+import { liveSessionPids } from "./swap/sessions.js";
 
 export { loginKey, moveKey } from "./swap/moves.js";
 
@@ -434,6 +436,11 @@ export interface WatchStatus {
   envOff: boolean;
   /** the installed agent was started with MACSUB_WATCH=off, so every run skips */
   agentEnvOff: boolean;
+  /** live Claude Code sessions no swap can move: their own environment holds a
+   *  credential variable (names only, never values) */
+  pinnedSessions: PinnedSession[];
+  /** set when the pinned-session scan itself failed */
+  pinnedError?: string;
 }
 
 /** MACSUB_WATCH as baked into a plist written by renderPlist (null: not set). */
@@ -506,7 +513,9 @@ export async function watchStop(o: { env?: NodeJS.ProcessEnv; launchctl?: Launch
   }
 }
 
-export async function watchStatus(o: { env?: NodeJS.ProcessEnv; launchctl?: Launchctl; uid?: number } = {}): Promise<WatchStatus> {
+export async function watchStatus(
+  o: { env?: NodeJS.ProcessEnv; launchctl?: Launchctl; uid?: number; detectPinned?: () => Promise<PinnedSession[]> } = {},
+): Promise<WatchStatus> {
   const env = o.env ?? process.env;
   const cfg = await readWatchConfig(env);
   const path = plistPath(env);
@@ -519,6 +528,13 @@ export async function watchStatus(o: { env?: NodeJS.ProcessEnv; launchctl?: Laun
   }
   const lc = o.launchctl ?? realLaunchctl;
   const loaded = (await lc(["print", `${domain(o.uid)}/${WATCH_LABEL}`])).code === 0;
+  let pinnedSessions: PinnedSession[] = [];
+  let pinnedError: string | undefined;
+  try {
+    pinnedSessions = await (o.detectPinned ?? (async () => detectPinnedSessions(await liveSessionPids({ env }))))();
+  } catch (e) {
+    pinnedError = e instanceof Error ? e.message : String(e);
+  }
   return {
     enabled: cfg.enabled === true,
     installed,
@@ -534,6 +550,8 @@ export async function watchStatus(o: { env?: NodeJS.ProcessEnv; launchctl?: Laun
     log: join(pathsFor(env).macsubHome, "auto.log"),
     envOff: (env.MACSUB_WATCH ?? "").toLowerCase() === "off" || agentEnvOff,
     agentEnvOff,
+    pinnedSessions,
+    ...(pinnedError !== undefined ? { pinnedError } : {}),
   };
 }
 
