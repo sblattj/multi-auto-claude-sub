@@ -413,3 +413,97 @@ test("best --auto gate (sessionGate): an early move needs approval even with --l
   await rm(join(sc.env.CLAUDE_CONFIG_DIR!, ".claude.json"));
   assert.match((await sessionGate(sc.env, "always", { ...move, early: true }, alive))!, /isn't approved for B/);
 });
+
+// ------------------------------------------------------------------ issue #56
+
+const snap56 = (pct: number, resetIn: number) => ({ fetchedAt: NOW - 60_000, scoped: [], weekly: { pct, resetsAt: NOW + resetIn } });
+
+async function hookScript(dir: string): Promise<{ path: string; out: string }> {
+  const out = join(dir, "hook.out");
+  const path = join(dir, "hook.sh");
+  await writeFile(path, `#!/bin/sh\necho "$1 $2 $3 $MACSUB_LEAVE_FROM $MACSUB_LEAVE_TO $MACSUB_LEAVE_PCT" > "${out}"\n`, { mode: 0o755 });
+  return { path, out };
+}
+
+async function waitFor(file: string, ms = 3_000): Promise<string | null> {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    const s = await readFile(file, "utf8").catch(() => null);
+    if (s) return s;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  return null;
+}
+
+test("#56 watch tick, default leave-at: B at 96% with its reset days away is kept (0.7.x swapped)", async (t) => {
+  const sc = await scene(t);
+  await writeFile(join(sc.env.MACSUB_HOME!, "usage.json"), JSON.stringify({ A: snap56(10, 6 * DAY), B: snap56(96, 3 * DAY) }));
+  const r = await sc.tick();
+  assert.equal(r.action, "kept");
+  assert.equal(sc.s.calls.length, 0);
+});
+
+test("#56 watch tick, default leave-at: B at 98% with its reset 10h away is left (0.7.x used it up)", async (t) => {
+  const sc = await scene(t);
+  await writeFile(join(sc.env.MACSUB_HOME!, "usage.json"), JSON.stringify({ A: snap56(10, 6 * DAY), B: snap56(98, 10 * HOUR) }));
+  const r = await sc.tick();
+  assert.deepEqual([r.action, r.to], ["swapped", "A"]);
+});
+
+test("#56 watch tick, leaveAt 99 in config: B at 98% is kept", async (t) => {
+  const sc = await scene(t, { enabled: true, leaveAt: 99 });
+  await writeFile(join(sc.env.MACSUB_HOME!, "usage.json"), JSON.stringify({ A: snap56(10, 6 * DAY), B: snap56(98, 3 * DAY) }));
+  assert.equal((await sc.tick()).action, "kept");
+});
+
+test("#56 leave-via fleet: the watcher defers the move, starts the hook with from/to/pct, never swaps", async (t) => {
+  const sc = await scene(t);
+  const hook = await hookScript(sc.dir);
+  await updateWatchConfig({ leaveVia: "fleet", leaveHook: hook.path } as never, sc.env);
+  await writeFile(join(sc.env.MACSUB_HOME!, "usage.json"), JSON.stringify({ A: snap56(10, 6 * DAY), B: snap56(98, 3 * DAY) }));
+  const r = await sc.tick();
+  assert.equal(r.action, "deferred");
+  assert.equal(r.to, "A");
+  assert.match(r.reason, /leave-via fleet/);
+  assert.equal(sc.s.calls.length, 0);
+  assert.equal((await waitFor(hook.out))?.trim(), "B A 98 B A 98");
+  assert.match(await sc.autoLog(), / watch deferred B->A .*leave-via fleet/);
+});
+
+test("#56 leave-via fleet: a dry run never starts the hook", async (t) => {
+  const sc = await scene(t);
+  const hook = await hookScript(sc.dir);
+  await updateWatchConfig({ leaveVia: "fleet", leaveHook: hook.path } as never, sc.env);
+  await writeFile(join(sc.env.MACSUB_HOME!, "usage.json"), JSON.stringify({ A: snap56(10, 6 * DAY), B: snap56(98, 3 * DAY) }));
+  assert.equal((await sc.tick({ dryRun: true })).action, "deferred");
+  assert.equal(await waitFor(hook.out, 500), null);
+});
+
+test("#56 leave-via fleet: a move that is not a threshold leave is deferred too, without the hook", async (t) => {
+  const sc = await scene(t); // B 0% resets in 165h, A 84% resets in 75.5h: the resets-sooner move
+  const hook = await hookScript(sc.dir);
+  await updateWatchConfig({ leaveVia: "fleet", leaveHook: hook.path } as never, sc.env);
+  const r = await sc.tick();
+  assert.equal(r.action, "deferred");
+  assert.equal(sc.s.calls.length, 0);
+  assert.equal(await waitFor(hook.out, 500), null);
+});
+
+test("#56 leave-via fleet: an account at its limit is still left by macsub", async (t) => {
+  const sc = await scene(t, { enabled: true, leaveVia: "fleet" });
+  await writeFile(join(sc.env.MACSUB_HOME!, "usage.json"), JSON.stringify({ A: snap56(10, 6 * DAY), B: snap56(100, 3 * DAY) }));
+  const r = await sc.tick();
+  assert.deepEqual([r.action, r.to], ["swapped", "A"]);
+});
+
+test("#56 watch status reports leaveAt, leaveVia and leaveHook (defaults 98, macsub, none)", async (t) => {
+  const sc = await scene(t);
+  const lc: Launchctl = async () => ({ code: 0, stdout: "", stderr: "" });
+  const st = (await watchStatus({ env: sc.env, launchctl: lc })) as unknown as Record<string, unknown>;
+  assert.equal(st.leaveAt, 98);
+  assert.equal(st.leaveVia, "macsub");
+  assert.equal(st.leaveHook, undefined);
+  await updateWatchConfig({ leaveAt: 99, leaveVia: "fleet", leaveHook: "/x/hook" } as never, sc.env);
+  const st2 = (await watchStatus({ env: sc.env, launchctl: lc })) as unknown as Record<string, unknown>;
+  assert.deepEqual([st2.leaveAt, st2.leaveVia, st2.leaveHook], [99, "fleet", "/x/hook"]);
+});
