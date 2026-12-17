@@ -361,3 +361,20 @@ test("#51 a failed or throwing auto swap leaves the previous lastSwap in place",
     assert.equal(await recordLimit(file, "A", {}, NOW + 1_000), "C", mode);
   }
 });
+
+test("#57 autoBest: a swap that leaves env-pinned live sessions says so in its reason and the auto.log", async (t) => {
+  const { env, dir } = await home(t);
+  const vault = new FakeVault([rec("A"), rec("B")], "A");
+  const f = usageFetch({ "sk-ant-fake-access-A": [90, 7 * DAY], "sk-ant-fake-access-B": [10, DAY] });
+  const impl: typeof swap = async (_v, _a, to) => {
+    const from = vault.active;
+    vault.active = to;
+    const notMoved = [{ pid: 23265, vars: ["CLAUDE_CODE_OAUTH_TOKEN"] }];
+    return { outcome: "swapped-with-warnings", from, to, warnings: ["live Claude Code session (pid 23265) not moved"], notMoved };
+  };
+  const r = await autoBest(vault, new FakeActive(), { trigger: "limit", env, fetchImpl: f.fetch, swapImpl: impl, client: noRefresh, now: () => NOW });
+  assert.equal(r.action, "swapped");
+  assert.deepEqual(r.notMoved, [{ pid: 23265, vars: ["CLAUDE_CODE_OAUTH_TOKEN"] }]);
+  assert.match(r.reason, /1 live session not moved \(env CLAUDE_CODE_OAUTH_TOKEN\): pid 23265/);
+  assert.match(await readFile(join(dir, "auto.log"), "utf8"), / limit swapped A->B .*not moved/);
+});

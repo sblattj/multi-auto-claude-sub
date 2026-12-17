@@ -507,3 +507,23 @@ test("#56 watch status reports leaveAt, leaveVia and leaveHook (defaults 98, mac
   const st2 = (await watchStatus({ env: sc.env, launchctl: lc })) as unknown as Record<string, unknown>;
   assert.deepEqual([st2.leaveAt, st2.leaveVia, st2.leaveHook], [99, "fleet", "/x/hook"]);
 });
+
+test("#57 watch status --json lists live sessions pinned by an env credential, names only", async (t) => {
+  const sc = await scene(t);
+  const lc: Launchctl = async () => ({ code: 0, stdout: "", stderr: "" });
+  const st = await watchStatus({
+    env: sc.env,
+    launchctl: lc,
+    detectPinned: async () => [{ pid: 23265, vars: ["CLAUDE_CODE_OAUTH_TOKEN"] }],
+  });
+  assert.deepEqual(st.pinnedSessions, [{ pid: 23265, vars: ["CLAUDE_CODE_OAUTH_TOKEN"] }]);
+  const failed = await watchStatus({
+    env: sc.env,
+    launchctl: lc,
+    detectPinned: async () => {
+      throw new Error("ps went away");
+    },
+  });
+  assert.deepEqual(failed.pinnedSessions, []);
+  assert.equal(failed.pinnedError, "ps went away");
+});
