@@ -1,6 +1,5 @@
 /** Read every vaulted account's usage, falling back to the last cached
  *  snapshot when a live read is not possible. */
-import { readFile } from "node:fs/promises";
 import type { AccountRecord, ActiveState, Vault } from "../types.js";
 import type { FetchImpl } from "../oauth/client.js";
 import { OAuthClient } from "../oauth/client.js";
@@ -12,6 +11,9 @@ import { describeError } from "../util/net.js";
 import { redact } from "../util/log.js";
 import { fetchUsage, type UsageSnapshot } from "./usage.js";
 import { limitsFileFor, readLimits } from "./limits.js";
+import { readUsageCache } from "./cache.js";
+
+export { readUsageCache };
 
 export interface AccountUsage {
   name: string;
@@ -37,15 +39,6 @@ export interface CollectOptions {
 }
 
 type Cache = Record<string, UsageSnapshot>;
-
-export async function readUsageCache(file: string): Promise<Cache> {
-  try {
-    const obj: unknown = JSON.parse(await readFile(file, "utf8"));
-    return typeof obj === "object" && obj !== null && !Array.isArray(obj) ? (obj as Cache) : {};
-  } catch {
-    return {};
-  }
-}
 
 export async function collectUsage(vault: Vault, active: ActiveState, opts: CollectOptions = {}): Promise<AccountUsage[]> {
   const env = opts.env ?? process.env;

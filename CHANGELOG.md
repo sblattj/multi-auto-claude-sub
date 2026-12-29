@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.2 - 2026-12-28
+
+- **`macsub statusline` loads only what it renders with.** The entry file now
+  imports nothing up front, so the status line no longer loads the sign-in,
+  browser, mail and watcher code on every redraw: 11 of the package's modules
+  instead of 41, and 11 to 16 MB less peak memory (two measurements on macOS,
+  Node 24). The printed line is unchanged.
+
 ## 0.8.1 - 2026-12-17
 
 - **A swap now says which live sessions it can't move** (fixes #57). A Claude

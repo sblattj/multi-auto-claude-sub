@@ -38,10 +38,12 @@ import { pathsFor } from "./paths.js";
 import { readVaultConfig, updateVaultConfig } from "./vault/store.js";
 import { moveKey } from "./swap/moves.js";
 import { resolveLeaveAt } from "./usage/rank.js";
+import { readWatchConfig, type WatchConfig } from "./watch-config.js";
 import { detectPinnedSessions, type PinnedSession } from "./swap/pinned.js";
 import { liveSessionPids } from "./swap/sessions.js";
 
 export { loginKey, moveKey } from "./swap/moves.js";
+export { readWatchConfig, type WatchConfig };
 
 export type LivePolicy = "approved" | "defer" | "always";
 export const LIVE_POLICIES: readonly LivePolicy[] = ["approved", "defer", "always"];
@@ -61,22 +63,6 @@ export const LEAVE_VIAS: readonly LeaveVia[] = ["macsub", "fleet"];
 export const DEFAULT_LEAVE_VIA: LeaveVia = "macsub";
 /** a leave hook still running after this is killed */
 export const LEAVE_HOOK_TIMEOUT_MS = 30_000;
-
-export interface WatchConfig {
-  enabled?: boolean;
-  everyMs?: number;
-  live?: LivePolicy;
-  minDwellMs?: number;
-  /** epoch ms of the watcher's last swap (dwell bound) */
-  lastSwapAt?: number;
-  /** % of the week used at which an account is left early (default 98) */
-  leaveAt?: number;
-  /** "fleet": never move off an account that still works; an outside coordinator does */
-  leaveVia?: LeaveVia;
-  /** absolute path, started as `<hook> <from> <to> <usedPct>` when leaveVia is fleet and
-   *  the current account reached leaveAt; undefined clears it */
-  leaveHook?: string | undefined;
-}
 
 export function resolveLeaveVia(v: unknown): LeaveVia {
   return LEAVE_VIAS.includes(v as LeaveVia) ? (v as LeaveVia) : DEFAULT_LEAVE_VIA;
@@ -119,12 +105,6 @@ export function startLeaveHook(
   } catch (e) {
     void log(`failed to start: ${e instanceof Error ? e.message : String(e)}`);
   }
-}
-
-export async function readWatchConfig(env: NodeJS.ProcessEnv = process.env): Promise<WatchConfig> {
-  const cfg = await readVaultConfig(pathsFor(env).macsubHome);
-  const w = cfg.watch;
-  return typeof w === "object" && w !== null && !Array.isArray(w) ? (w as WatchConfig) : {};
 }
 
 export async function updateWatchConfig(patch: WatchConfig, env: NodeJS.ProcessEnv = process.env): Promise<WatchConfig> {

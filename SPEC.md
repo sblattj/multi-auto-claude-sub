@@ -410,7 +410,8 @@ load" or "requires usage credits", is not recorded; the usage numbers alone deci
 notification` with title and body passed as argv (never interpolated), stderr
 off macOS.
 
-`statusline`: no TLS setup, no network, no keychain. Renders `7d` then
+`statusline`: no TLS setup, no network, no keychain, and it loads only the
+modules it renders with (`cli.ts` picks the command before importing anything). Renders `7d` then
 `name[*] weekly%` per account (a week past its reset shows 0; color: ≥85 critical, ≥60 warning; dim past 30 min), `→ <best>` when §11 picks
 another account from the cache, `(<age> old)` past 30 min. When any snapshot is
 missing or older than 10 min, it spawns `usage --refresh-cache` detached, gated
